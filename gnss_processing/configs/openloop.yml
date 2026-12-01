@@ -4,8 +4,14 @@
 # validates this file and stops with a clear message when a value is bad or missing.
 
 trajectory:
-  source: rtklib_pos          # rtklib_pos | static  (D-088)
+  source: rtklib_pos          # rtklib_pos | static | ardupilot_gps_csv  (D-088, D-111)
   path: null                  # RTKLIB .pos file (GPST, out-outvel recommended)
+  ardupilot:                  # source = ardupilot_gps_csv: the autopilot's own (RTK) fixes (D-111)
+    gps_csv: null             # CSV export of the GPS messages
+    gpa_csv: null             # CSV export of the GPA messages (needed for alt_minus_und)
+    height: alt_minus_und     # alt_minus_und | alt_is_ellipsoidal; see trajectory.read_ardupilot_gps_csv
+    base_true_geo: null       # [lat, lon, h_ell] of the RTK base, surveyed (for example CSRS-PPP)
+    base_used_geo: null       # [lat, lon, h_ell] the base sent (RTCM 1005); the rover is shifted by true - used
   rover: here3                # here3 | zed_f9p  (D-087)
   reference_point: rover      # antenna name below that the solution refers to
   accepted_quality: [fix, float]
@@ -55,6 +61,9 @@ openloop:
   lag_step_chips: 0.05
   lag_margin_chips: 1.0
   noise_lags_chips: [-8.0, -4.0]
+  workers: 1                    # blocks correlated at the same time (threads; the numba kernel releases the GIL)
+  kernel: lag_outer             # lag_outer | reference: the correlation kernel (D-114); reference for BOC signals
+  lag_stop_chips: null          # null: window to 2 h_max / chip + margin (D-099); a number ends it there (D-114)
 
 acquisition:
   incoherent_blocks: 50
@@ -62,6 +71,8 @@ acquisition:
   doppler_offsets_hz: [-25.0, 0.0, 25.0]
   peak_method: parabola           # parabola | early_late: DDM peak-lag refinement for tau_hw (D-103)
   peak_half_spacing_chips: 0.5    # early_late only: half spacing d; x +- d must lie on the slopes
+  tau_hw_update: if_detected    # always | if_detected | never: add the delay-map peak lag to tau_hw (D-115)
+  doppler_method: posthoc       # posthoc | exact: Doppler bins by rotating one correlation, or one correlation per bin (D-114)
 
 phase:
   slip_search: 2
@@ -69,6 +80,13 @@ phase:
   min_cn0_dbhz: 25.0
   coherence_window: 25
   coherence_min: 0.5
+  gap_bridge:                     # D-116: whole-cycle repair after long gaps of the gate
+    enabled: true
+    gap_min_s: 1.0                # gaps at least this long are checked
+    window_s: 4.0                 # good epochs used on each side of a gap (s)
+    poly_degree: 2                # bridge polynomial (3 made false steps on 172251)
+    max_cycles: 3                 # whole-cycle steps searched: -max_cycles .. +max_cycles
+    min_points: 10                # good epochs needed on each side; fewer: gap left as it is
 
 leakage:                          # D-098: estimate and flag only
   window_blocks: 50

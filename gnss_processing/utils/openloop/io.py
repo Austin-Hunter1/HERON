@@ -1,5 +1,6 @@
 """
-Save and load notebook 03 results: `<OUTPUTS_PATH>/openloop/*.h5` (plan 11.2).
+Save and load notebook 03 results: `<OUTPUTS_PATH>/openloop/<experiment>/*.h5`
+(plan 11.2; the name is built by `openloop_path`).
 
 One file per (collect, band, nadir channel). One group per satellite. Every raw
 complex waveform is kept, because notebook 04 (CWF, D-101) needs them. The
@@ -23,6 +24,27 @@ _ARRAYS = ("periods", "uptime_ms", "duration_ms", "lags_chips", "doppler_offsets
 # Written since D-105. A file without it was made when the excess ionosphere was
 # zero, so the phase excess equals the group excess and `load` fills it from that.
 _OPTIONAL = ("model_excess_phase_m",)
+
+
+def openloop_path(outputs_path: str | Path, *, experiment_name: str, collect_label: str,
+                  signal_type_ids, sat_id: str, polarization: str) -> Path:
+    """
+    Where notebook 03 writes one result file:
+
+        <outputs>/openloop/<experiment>/<collect label>_<signals>_<sat>_<pol>.h5
+
+    `<signals>` joins the signal type ids of the bands in the file with "+", for
+    example `GPS_L1CA+GPS_L5`. Why all four parts: the old name
+    (`nb03_<mode>_<sat>_<pol>.h5` in one flat folder) had no experiment, collect
+    or signal, so two flights overwrote each other, and so did two signals of one
+    satellite (GPS L1 C/A and L1C are both `G01`). The satellite id carries the
+    constellation letter (G, C, E), so the constellations stay apart as well.
+    """
+    signals = "+".join(signal_type_ids)
+    if not signals:
+        raise ValueError("openloop_path needs at least one signal type id")
+    name = f"{collect_label}_{signals}_{sat_id}_{polarization}.h5"
+    return Path(outputs_path) / "openloop" / experiment_name / name
 
 
 def save(path: str | Path, runs: dict, *, provenance: dict, products: dict | None = None) -> Path:

@@ -849,3 +849,169 @@ def test_chunked_file_run_equals_in_memory_run(tmp_path):
                                             first_uptime_ms=5.0, last_uptime_ms=last, chunk_ms=70.0)
         assert np.all(np.diff(run.periods) == 1)
         assert run.uptime_ms[-1] + run.duration_ms[-1] > last - 3.0 * sig.primary_period_ms
+
+
+def test_openloop_path_keeps_flights_signals_and_constellations_apart(tmp_path):
+    """Notebook 03 files differ by experiment, collect, signal, satellite and polarization."""
+    from utils.openloop import io as olio
+
+    def p(**kw):
+        args = {"experiment_name": "EXP", "collect_label": "nadir",
+                "signal_type_ids": ["GPS_L1CA", "GPS_L5"], "sat_id": "G05", "polarization": "LHCP"}
+        args.update(kw)
+        return olio.openloop_path(tmp_path, **args)
+
+    base = p()
+    assert base == tmp_path / "openloop" / "EXP" / "nadir_GPS_L1CA+GPS_L5_G05_LHCP.h5"
+    others = [p(experiment_name="EXP2"), p(collect_label="nadir2"), p(signal_type_ids=["GPS_L1C"]),
+              p(sat_id="C05", signal_type_ids=["BDS_B2A"]), p(sat_id="E05", signal_type_ids=["GAL_E5A"]),
+              p(polarization="RHCP")]
+    assert len({base, *others}) == 1 + len(others)
+
+
+def test_openloop_path_needs_a_signal(tmp_path):
+    """An empty signal list is a bug in the caller, not a file name."""
+    from utils.openloop import io as olio
+
+    with pytest.raises(ValueError, match="at least one signal"):
+        olio.openloop_path(tmp_path, experiment_name="E", collect_label="c", signal_type_ids=[],
+                           sat_id="G01", polarization="LHCP")
+
+
+def test_open_loop_workers_give_the_same_waveforms():
+    """openloop.workers correlates blocks in threads; the waveforms must not change."""
+    sig = GpsL1CA(5)
+    world = synthetic.SyntheticWorld()
+    _, nad, _, _, m = _setup(sig, world, fs=FS_L1, duration=0.2)
+    kw = dict(samp_rate=FS_L1, start_uptime_ms=0.0, signal=sig, model=m,
+              lags_chips=correlator.lag_grid(-1, 1, 0.25), doppler_offsets_hz=np.array([-25.0, 0.0, 25.0]))
+    one = correlator.run_open_loop(nad, **kw)
+    four = correlator.run_open_loop(nad, workers=4, **kw)
+    np.testing.assert_array_equal(one.waveforms, four.waveforms)
+    np.testing.assert_array_equal(one.uptime_ms, four.uptime_ms)
+
+
+def test_config_rejects_zero_workers():
+    cfg = config.load_config()
+    cfg["openloop"]["workers"] = 0
+    assert any("openloop.workers" in p for p in config.validate(cfg))
+
+
+def test_scanf_coherence_gate_stops_a_bad_start_from_setting_the_rate():
+    """
+    D-112 (E05, 2026-11-16): an incoherent start set a wrong rate, and the filter, fed
+    mostly epochs below the C/N0 gate, coasted on it.  With `usable` false there, the
+    filter starts at the first good epoch and a stationary phase stays flat.
+    """
+    k, t_coh = 1000, 20.0
+    t = np.arange(k) * t_coh
+    rng = np.random.default_rng(3)
+    w = np.full(k, 0.4) + rng.normal(0, 0.05, k)          # stationary reflection phase
+    w[:50] = 2 * np.pi * 4.6 * t[:50] * 1e-3              # a 4.6 Hz start that is not the reflection
+    w = np.angle(np.exp(1j * w))
+    cn0 = np.where(rng.random(k) < 0.25, 30.0, 20.0)      # a quarter of the epochs pass 25 dB-Hz
+    cn0[:50] = 30.0
+    s = phase.PhaseSeries(t, np.exp(1j * w), w, cn0, np.zeros(k), C / 1176.45e6, t_coh)
+    bad = phase.scanf([s], min_cn0_dbhz=25.0)
+    usable = np.ones(k, bool)
+    usable[:50] = False
+    good = phase.scanf([s], min_cn0_dbhz=25.0, usable=usable)
+    assert abs(bad.residual_m[-1] - bad.residual_m[60]) > 1.0          # the fault is reproduced
+    assert abs(good.residual_m[-1] - good.residual_m[60]) < 0.02
+    assert good.slip_events.sum() == 0
+
+
+def test_doppler_bins_follow_a_sinc_over_the_coherent_sum():
+    """
+    D-112: a Doppler bin df must carry phase df * t from block to block.  With 20 ms
+    coherent sums the power is sinc^2(df * 20 ms): 0.41 at 25 Hz, a null at 50 Hz.
+    Before the fix every bin gave the same power (the offset acted only inside 1 ms).
+    """
+    sig = GpsL1CA(5)
+    world = synthetic.SyntheticWorld()
+    _, nad, _, ref, m = _setup(sig, world, fs=FS_L1, duration=0.4)
+    offsets = np.array([-50.0, -25.0, 0.0, 25.0, 50.0])
+    ol = correlator.run_open_loop(nad, samp_rate=FS_L1, start_uptime_ms=0.0, signal=sig, model=m,
+                                  lags_chips=correlator.lag_grid(-0.5, 0.5, 0.5), doppler_offsets_hz=offsets)
+    j0 = int(np.argmin(np.abs(ol.lags_chips)))
+    z = phase.wipe(ol, sig, ref, 0)[:, :, j0]                  # (K, M)
+    p = np.mean(np.abs(acquisition.coherent_sum(z, 20)) ** 2, axis=0)
+    p = p / p[2]
+    assert p[1] == pytest.approx(0.405, abs=0.08) and p[3] == pytest.approx(0.405, abs=0.08)
+    assert p[0] < 0.08 and p[4] < 0.08
+
+
+# --------------------------------------------------------------------------
+# Gap bridge (D-116)
+# --------------------------------------------------------------------------
+
+def _gap_case(slip_cycles: int, gap=(97.0, 101.7), seed=4):
+    """
+    A turn like E05 in collect 172251: the residual rate changes from -0.06 to +0.02 m/s
+    near 100 s, a quarter of the epochs pass the gate, and the gate drops every epoch in
+    `gap`. `slip_cycles` whole cycles are added after the gap, as SCANF does when it
+    coasts on the old rate.
+    """
+    rng = np.random.default_rng(seed)
+    lam = C / 1176.45e6
+    t = np.arange(85.0, 115.0, 0.02)
+    rate = -0.06 + 0.08 / (1 + np.exp(-(t - 100.0) / 0.7))     # m/s: the turn changes the rate
+    truth = np.cumsum(rate) * 0.02                              # residual path (m), smooth
+    good = rng.random(len(t)) < 0.25
+    good &= ~((t > gap[0]) & (t < gap[1]))
+    r = truth + rng.normal(0, 0.005, len(t))
+    b = np.argmax(good & (t >= gap[1]))
+    r[b:] += slip_cycles * lam
+    return t, r, good, lam, truth
+
+
+def test_gap_bridge_removes_a_one_cycle_step_after_a_turn():
+    t, r, good, lam, truth = _gap_case(slip_cycles=1)
+    fixed, steps = phase.bridge_gaps(t, r, good, lam)
+    repaired = [s for s in steps if s.cycles]
+    assert len(repaired) == 1
+    assert repaired[0].cycles == 1
+    assert repaired[0].start_s == pytest.approx(97.0, abs=0.2)
+    err = (fixed - truth)[good]
+    assert np.max(np.abs(err)) < 0.03                          # no cycle left anywhere
+
+
+def test_gap_bridge_leaves_a_clean_residual_unchanged():
+    t, r, good, lam, _ = _gap_case(slip_cycles=0)
+    fixed, steps = phase.bridge_gaps(t, r, good, lam)
+    assert all(s.cycles == 0 for s in steps)
+    np.testing.assert_array_equal(fixed, r)
+
+
+def test_gap_bridge_skips_a_gap_with_too_few_points():
+    """With fewer than min_points good epochs on a side, the gap is reported and not changed."""
+    t, r, good, lam, _ = _gap_case(slip_cycles=1)
+    fixed, steps = phase.bridge_gaps(t, r, good, lam, min_points=10_000)
+    assert steps and all(s.cycles == 0 and np.isnan(s.fit_rms_m) for s in steps)
+    np.testing.assert_array_equal(fixed, r)
+
+
+def test_bridge_scanf_moves_the_excess_path_with_the_residual():
+    t, r, good, lam, _ = _gap_case(slip_cycles=-1)
+    k = len(t)
+    model = np.linspace(10.0, 12.0, k)
+    res = phase.ScanfResult(t * 1e3, r, np.zeros(k), np.zeros((k, 1)), r[:, None], np.zeros(1),
+                            np.zeros((k, 1)), np.zeros((k, 1), bool), model + r)
+    fixed, steps = phase.bridge_scanf(res, good, lam)
+    assert [s.cycles for s in steps if s.cycles] == [-1]
+    np.testing.assert_allclose(fixed.excess_path_m - fixed.residual_m, model)
+    np.testing.assert_array_equal(res.residual_m, r)              # the input is not changed
+
+
+def test_config_checks_the_gap_bridge():
+    cfg = config.load_config()
+    assert isinstance(cfg["phase"]["gap_bridge"]["enabled"], bool)
+    cfg["phase"]["gap_bridge"]["enabled"] = "yes"
+    cfg["phase"]["gap_bridge"]["poly_degree"] = 1.5
+    cfg["phase"]["gap_bridge"]["window_s"] = 0
+    del cfg["phase"]["gap_bridge"]["min_points"]
+    problems = config.validate(cfg)
+    assert any("phase.gap_bridge.enabled" in p for p in problems)
+    assert any("phase.gap_bridge.poly_degree must be a whole number" in p for p in problems)
+    assert any("phase.gap_bridge.window_s must be > 0" in p for p in problems)
+    assert any("missing: phase.gap_bridge.min_points" in p for p in problems)

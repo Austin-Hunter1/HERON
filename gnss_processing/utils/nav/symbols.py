@@ -152,8 +152,19 @@ DATA_IN_QUADRATURE: dict[str, bool] = {
 # unambiguous: inside a symbol the two epochs agree in sign, so the pairing with the
 # fewest sign changes inside its pairs is the right one.  The root cause of the 5 ms is
 # not found, which is why this is a per-signal switch and not the rule for everything.
+#
+# Galileo E5a is the second case (D-110).  The channel does put its 5 ms epochs on the
+# true 20 ms symbol edge: `tracking_channel._tie_symbol_grid_to_overlay_counter` takes a
+# symbol phase offset from the CS20 overlay counter.  But that offset is not saved with
+# the outputs, and the saved code phase counts from the acquisition origin, so the code
+# phase rule below was 0, 5, 10 or 15 ms off on each satellite.  Measured on the
+# 2026-11-16 payload data: 5 ms off gave CRC-valid pages and pseudoranges 1500 km wrong
+# (E04, E34), 10 ms off gave no page at all (E06, E09, E31).  The data agreed with the
+# channel's grid on every satellite where it was clear.  Saving the offset with the
+# outputs is the root fix and is not done.
 SYMBOL_PHASE_FROM_DATA: dict[str, bool] = {
     "BDS_B1C": True,
+    "GAL_E5A": True,
 }
 
 # The pairing is only read from the data when it is clear.  On pure noise every pairing
@@ -171,14 +182,24 @@ def symbol_phase_from_data(
 
     A data symbol does not change sign inside itself, so across the boundary between two
     epochs of one symbol the sign of the data axis rarely changes, and across the boundary
-    between two symbols it changes half the time (random data).  For each candidate phase
-    this counts the sign changes at the boundaries it puts INSIDE symbols, and returns the
-    phase with the fewest.  `None` when there are too few epochs, or when no phase stands
-    out from the others by `_PHASE_MIN_CONTRAST` (a noisy or unlocked stretch), so the
-    caller can fall back to the code phase instead of trusting noise.
+    between two symbols it changes half the time (random data).  This measures the sign
+    change rate at each of the `epochs_per_symbol` boundary positions (the boundary after
+    epoch k is position k mod eps).  The position with the highest rate is the symbol
+    edge, so the epoch after it opens a symbol.  `None` when there are too few epochs, or
+    when that rate is not above the mean of the others by `_PHASE_MIN_CONTRAST` (a noisy or
+    unlocked stretch), so the caller can fall back to the code phase instead of trusting
+    noise.
+
+    Why per position (D-110): the first version scored each candidate phase by the change
+    rate over all the boundaries it puts inside symbols.  With 2 epochs per symbol (B1C)
+    that is one position, and the result is the same as here.  With 4 (E5a) a wrong phase
+    has one true edge among its three inside positions, so its rate is only about 0.45/3,
+    which is the contrast limit itself: on the 2026-11-16 flight data the rule said "not
+    clear" on 5 of 9 satellites whose data was perfectly clear (0.00 inside, 0.45 at the
+    edge), and the code-phase fallback was 5 ms off.
 
     The axis is the imaginary part when the data is in quadrature with the carrier
-    reference (B1C, L5, B2a), the real part otherwise.
+    reference (B1C, L5, B2a, E5a), the real part otherwise.
     """
     eps = int(epochs_per_symbol)
     if eps < 2 or len(prompts) < _PHASE_MIN_EPOCHS:
@@ -186,16 +207,12 @@ def symbol_phase_from_data(
     axis = prompts.imag if in_quadrature else prompts.real
     sign = np.sign(axis)
     changed = sign[1:] != sign[:-1]
-    boundary = np.arange(len(changed))
-    rates = np.empty(eps)
-    for phase in range(eps):
-        # The boundary after epoch k lies between symbols when (k - phase) % eps == eps - 1.
-        inside = ((boundary - phase) % eps) != (eps - 1)
-        rates[phase] = changed[inside].mean()
-    best = int(np.argmin(rates))
-    if np.delete(rates, best).mean() - rates[best] < _PHASE_MIN_CONTRAST:
+    position = np.arange(len(changed)) % eps
+    rates = np.array([changed[position == k].mean() for k in range(eps)])
+    edge = int(np.argmax(rates))
+    if rates[edge] - np.delete(rates, edge).mean() < _PHASE_MIN_CONTRAST:
         return None
-    return best
+    return (edge + 1) % eps
 
 
 @dataclass

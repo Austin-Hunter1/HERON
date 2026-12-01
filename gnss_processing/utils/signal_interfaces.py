@@ -642,11 +642,20 @@ ACQUISITION_POLICIES["GPS_L1C"] = AcquisitionPolicy(component_name="L1CP")
 # are both 10230 chips, so locating one locates the other.
 ACQUISITION_POLICIES["BDS_B2A"] = AcquisitionPolicy(component_name="B2aP")
 
-# E5a: as B2a.  The pilot E5aQ is dataless, and its 100 ms overlay is not folded into the replica
-# (a 100 ms replica would make a 10 Hz Doppler bin and 100 times the search grid).  Acquisition
-# pins the code phase modulo one 1 ms primary period; the overlay phase comes from the post-lock
-# search.
-ACQUISITION_POLICIES["GAL_E5A"] = AcquisitionPolicy(component_name="E5aQ")
+# E5a: acquire on the DATA component E5aI with its overlay CS20 folded in (D-109), as GPS L5
+# folds NH20 into Q.  Why not the pilot: E5aQ's overlay CS100 is 100 ms and different for each
+# satellite, so it could not be folded in, and the pilot was searched in 1 ms coherent blocks.
+# On the 2026-11-16 payload data (15 Msps) that found only the two strongest satellites (about
+# 38 dB-Hz); a 300 ms test found five more at their almanac Doppler.  CS20 is 20 chips, the same
+# for every satellite, and one pass is exactly one 20 ms F/NAV symbol, so the 20 ms replica
+# allows 5 ms coherent blocks (about 7 dB more on each block) at half the component power.
+#
+# The L5 note above applies here too: the symbol period equals the overlay period, so a block
+# that straddles a symbol edge can score a neighbouring CS20 index.  That does not reach
+# tracking: the 20 ms replica is shorter than the 100 ms overlay counter, so
+# `acquisition_resolves_overlay_phase` is False and the post-lock search still finds the
+# overlay phase, as before.  Only the code phase modulo 1 ms and the Doppler are used.
+ACQUISITION_POLICIES["GAL_E5A"] = AcquisitionPolicy(component_name="E5aI", include_overlay=True)
 
 # B1C: acquire on the pilot's BOC(1,1) part.  It has 29/44 of the power against
 # 1/4 for the data, and it is dataless inside one 10 ms period.  The 1800-chip
@@ -933,6 +942,48 @@ def acquisition_resolves_overlay_phase(
     """
     period = signal.overlay_period_ms
     return period > 0 and acquisition_code_period_ms(signal_type, signal) >= period
+
+
+def handover_code_phase_ms(signal_type: type[Signal], signal: Signal, acquired_ms: float) -> float:
+    """
+    The acquired code phase that tracking starts from.
+
+    Unchanged, except when acquisition folds an overlay into its replica but the
+    replica is shorter than the overlay counter (`acquisition_resolves_overlay_phase`
+    is False): then the phase is reduced modulo one primary period.  Why: the
+    whole periods of such a phase name an overlay index that tracking does not
+    use (it finds the overlay phase itself after lock), and on a signal whose
+    symbol equals the folded overlay (E5aI x CS20, D-109) a data flip can make
+    that index wrong.  Tracking also places its long epochs from the code phase,
+    so a wrong index would put them off the symbol edge.  Modulo one period, the
+    hand-over is the same as for a pilot acquired without its overlay.
+    """
+    if not _acquired_overlay_index_untrusted(signal_type, signal):
+        return acquired_ms
+    return acquired_ms % signal_type.primary_period_ms
+
+
+def reacquisition_ambiguity_ms(signal_type: type[Signal], signal: Signal, acquired_ambiguity_ms: float) -> float:
+    """
+    The code phase ambiguity a re-acquisition may use to measure a tracking gap.
+
+    `tracking_supervisor.ChannelSupervisor.try_reacquire` wraps (re-acquired - predicted)
+    code phase into +/- half of this, and adds the result to the prediction.  For a
+    signal whose acquired overlay index is not trusted (`handover_code_phase_ms`), only
+    the code phase modulo one primary period is real, so the ambiguity is one primary
+    period.  Why (D-110 follow-up): with the 20 ms E5aI x CS20 replica of D-109, a
+    loss of lock on E34 (2026-11-16, session 172026) was read as a -2 ms gap, and every
+    epoch before it was 600 km off.  Every other signal keeps the acquisition's own value.
+    """
+    if not _acquired_overlay_index_untrusted(signal_type, signal):
+        return acquired_ambiguity_ms
+    return float(signal_type.primary_period_ms)
+
+
+def _acquired_overlay_index_untrusted(signal_type: type[Signal], signal: Signal) -> bool:
+    """True when acquisition folds in an overlay that is shorter than the overlay counter."""
+    policy = policy_for(ACQUISITION_POLICIES, signal_type)
+    return policy.include_overlay and not acquisition_resolves_overlay_phase(signal_type, signal)
 
 
 def build_ambiguity_search(
@@ -1287,7 +1338,7 @@ def create_tracking_channels(
         # instead of the wrapped value being used as if it were cumulative.
         override_code_phase_ms = (code_phase_ms_overrides or {}).get(signal_id)
         base_code_phase_ms = (
-            acq_result.acq_code_phase_seconds * 1e3
+            handover_code_phase_ms(signal_type, signal, acq_result.acq_code_phase_seconds * 1e3)
             if override_code_phase_ms is None
             else override_code_phase_ms
         )

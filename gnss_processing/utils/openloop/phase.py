@@ -59,12 +59,14 @@ def wipe(ol: OpenLoopOutput, signal, direct, component: int,
 
 
 def search_overlay_offset(ol: OpenLoopOutput, signal, direct, component: int,
-                          lag_index: int, coherent_periods: int | None = None) -> int:
+                          lag_index: int, coherent_periods: int | None = None,
+                          doppler_index: int = 0) -> int:
     """
     The overlay offset that makes the coherent sum largest at one lag.
 
     For a pilot with an overlay of length L, only the right alignment adds up
-    coherently over L periods.
+    coherently over L periods.  `doppler_index` picks the Doppler bin of a run with
+    several (the acquisition step); give the bin at the model, offset 0 Hz.
     """
     comp = signal.code_set.components[component]
     if comp.overlay is None:
@@ -73,7 +75,7 @@ def search_overlay_offset(ol: OpenLoopOutput, signal, direct, component: int,
     n = coherent_periods or length
     best, best_power = 0, -1.0
     for off in range(length):
-        z = wipe(ol, signal, direct, component, off)[:, 0, lag_index]
+        z = wipe(ol, signal, direct, component, off)[:, doppler_index, lag_index]
         k = (len(z) // n) * n
         power = float(np.sum(np.abs(z[:k].reshape(-1, n).sum(axis=1)) ** 2))
         if power > best_power:
@@ -185,7 +187,8 @@ class ScanfResult:
 
 
 def scanf(series: list[PhaseSeries], *, process_accel_mps2: float = 0.05,
-          slip_search: int = 2, min_cn0_dbhz: float = 25.0) -> ScanfResult:
+          slip_search: int = 2, min_cn0_dbhz: float = 25.0,
+          usable: np.ndarray | None = None) -> ScanfResult:
     """
     Run the adapted SCANF over one or more bands on the SAME time grid.
 
@@ -195,6 +198,15 @@ def scanf(series: list[PhaseSeries], *, process_accel_mps2: float = 0.05,
 
     The model excess of the first series is the reference: r is the correction
     to it, so D^ = D~ + r.
+
+    `usable` (K,) or (K, B) bool, optional: an epoch is a measurement only where it is
+    True AND its C/N0 passes `min_cn0_dbhz`.  Notebook 03 gives the coherence gate
+    kappa >= `phase.coherence_min`.  The filter also starts at the first such epoch of
+    the first band, not at epoch 0.  Why (2026-11-16, E05): the first second was not
+    coherent; the rate state took a wrong value there and the filter then coasted on
+    it, choosing whole cycles near its own prediction, so a stationary phase came out
+    as a -1.18 m/s ramp with 92 "slips".  Without `usable` the result is as before
+    whenever epoch 0 passes the C/N0 gate.
     """
     b = len(series)
     k = len(series[0].wrapped_rad)
@@ -213,14 +225,20 @@ def scanf(series: list[PhaseSeries], *, process_accel_mps2: float = 0.05,
     # into the band offset b_i at the start.
     model = series[0].model_excess_m
     model_diff = np.stack([s.model_excess_m - model for s in series], axis=1)
+    use = np.ones((k, b), dtype=bool)
+    if usable is not None:
+        use = np.asarray(usable, dtype=bool).reshape(k, -1) & use
+    gate = (cn0 >= min_cn0_dbhz) & use
+    start = int(np.argmax(gate[:, 0])) if gate[:, 0].any() else 0
 
     x = np.zeros(2)
     p = np.diag([1.0, 1.0])
     m = np.zeros(b)
     # Raw measurement y_i(m) = -lambda_i (w_i/2pi + m_i) + model_diff_i: the
-    # residual of the band's own model, moved onto the common model.
-    y0 = -lam * (w[0] / (2 * np.pi)) + model_diff[0]
-    offset = y0 - y0[0]  # band offsets; band 0 defines r(0) = y0[0]
+    # residual of the band's own model, moved onto the common model.  The state and
+    # the band offsets start at the first good epoch of band 0.
+    y0 = -lam * (w[start] / (2 * np.pi)) + model_diff[start]
+    offset = y0 - y0[0]  # band offsets; band 0 defines r(start) = y0[0]
     x[0] = y0[0]
 
     out_r = np.zeros(k)
@@ -231,7 +249,7 @@ def scanf(series: list[PhaseSeries], *, process_accel_mps2: float = 0.05,
     events = np.zeros((k, b), dtype=bool)
     # Unwrapped cycles w/2pi + m of the last good epoch, per band. Plain
     # continuity picks the m that keeps the new value nearest to it.
-    prev_cycles = w[0] / (2 * np.pi)
+    prev_cycles = w[start] / (2 * np.pi)
     h = np.ones((b, 1)) @ np.array([[1.0, 0.0]])
     for i in range(k):
         dt = t[i] - t[i - 1] if i > 0 else 0.0
@@ -241,7 +259,7 @@ def scanf(series: list[PhaseSeries], *, process_accel_mps2: float = 0.05,
         p = a @ p @ a.T + q
         pred = h @ x
         var = phase_variance_m2(cn0[i], t_coh, lam)
-        good = cn0[i] >= min_cn0_dbhz
+        good = gate[i]
         y = np.zeros(b)
         for j in range(b):
             base = -lam[j] * (w[i, j] / (2 * np.pi)) + model_diff[i, j] - offset[j]
@@ -268,6 +286,86 @@ def scanf(series: list[PhaseSeries], *, process_accel_mps2: float = 0.05,
     # D^ = D~ - lambda dphi/2pi: the filtered residual r has that sign already.
     return ScanfResult(series[0].uptime_ms, out_r, out_v, out_m, out_y, offset, out_innov,
                        events, model + out_r)
+
+
+# --------------------------------------------------------------------------
+# Gap bridge: whole-cycle repair after long gaps of the gate (D-116)
+# --------------------------------------------------------------------------
+
+@dataclass
+class GapStep:
+    """One gap that the bridge checked."""
+
+    start_s: float          # time of the last good epoch before the gap
+    length_s: float         # time from that epoch to the first good epoch after it
+    cycles: int             # whole cycles removed after the gap (0: no change)
+    fit_rms_m: float        # RMS of the best fit; NaN when a side had too few points
+
+
+def bridge_gaps(t_s: np.ndarray, residual_m: np.ndarray, good: np.ndarray, wavelength_m: float, *,
+                gap_min_s: float = 1.0, window_s: float = 4.0, poly_degree: int = 2,
+                max_cycles: int = 3, min_points: int = 10) -> tuple[np.ndarray, list[GapStep]]:
+    """
+    Repair whole-cycle steps that SCANF makes across long gaps of the gate.
+
+    Why (D-116; collect 20261116_172251, E05 and C12 near 97 s): in a deep fade the gate
+    drops every epoch for several seconds. SCANF then predicts on its old rate. When the
+    rate changes in the gap (a turn of the drone), the prediction is wrong by more than
+    half a cycle, and the filter takes the wrong integer when the phase comes back. The
+    lidar truth showed a step of one cycle on both satellites.
+
+    The bridge uses only the filter's own good epochs. For each gap of at least
+    `gap_min_s`, it fits one polynomial of degree `poly_degree` through the good epochs
+    `window_s` before and after the gap, with a step of k whole cycles after it, for k in
+    [-max_cycles, max_cycles]. It keeps the k with the lowest fit RMS and removes
+    k * wavelength from every epoch after the gap. Gaps are done in time order, so a
+    repair is in place before the next gap is checked. A gap with fewer than `min_points`
+    good epochs on a side is left as it is.
+
+    Returns the repaired residual and one GapStep for each gap checked.
+    """
+    t = np.asarray(t_s, dtype=float)
+    r = np.array(residual_m, dtype=float)
+    good = np.asarray(good, dtype=bool)
+    idx = np.nonzero(good)[0]
+    steps: list[GapStep] = []
+    for a, b in zip(idx[:-1], idx[1:], strict=True):
+        if t[b] - t[a] < gap_min_s:
+            continue
+        left = good & (t <= t[a]) & (t > t[a] - window_s)
+        right = good & (t >= t[b]) & (t < t[b] + window_s)
+        if left.sum() < min_points or right.sum() < min_points:
+            steps.append(GapStep(float(t[a]), float(t[b] - t[a]), 0, float("nan")))
+            continue
+        tt = np.r_[t[left], t[right]] - t[a]      # time from the gap start: a well-scaled fit
+        best_k, best_rms = 0, np.inf
+        for k in range(-max_cycles, max_cycles + 1):
+            yy = np.r_[r[left], r[right] - k * wavelength_m]
+            coef = np.polyfit(tt, yy, poly_degree)
+            rms = float(np.sqrt(np.mean((yy - np.polyval(coef, tt)) ** 2)))
+            if rms < best_rms:
+                best_k, best_rms = k, rms
+        if best_k:
+            r[b:] -= best_k * wavelength_m
+        steps.append(GapStep(float(t[a]), float(t[b] - t[a]), best_k, best_rms))
+    return r, steps
+
+
+def bridge_scanf(result: ScanfResult, good: np.ndarray, wavelength_m: float,
+                 **settings) -> tuple[ScanfResult, list[GapStep]]:
+    """
+    `bridge_gaps` applied to a SCANF result: the residual and the excess path both get
+    the whole-cycle repair. `good` is the gate of the band whose wavelength is given
+    (one band only: with two bands one cycle is not one step of the common residual).
+    `settings` are the keyword arguments of `bridge_gaps` (config `phase.gap_bridge`).
+    """
+    from dataclasses import replace
+
+    r, steps = bridge_gaps(result.uptime_ms * 1e-3, result.residual_m, good, wavelength_m,
+                           **settings)
+    fixed = replace(result, residual_m=r,
+                    excess_path_m=result.excess_path_m + (r - result.residual_m))
+    return fixed, steps
 
 
 def align_series(a: PhaseSeries, b: PhaseSeries, tolerance_ms: float = 0.6

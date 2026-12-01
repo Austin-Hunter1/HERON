@@ -415,3 +415,15 @@ def test_the_report_is_a_pdf_with_every_part(tmp_path):
     assert data.startswith(b"%PDF")
     # summary + 00 figures (2 on one page) + 01 per-satellite + 02 excerpt = 4 pages
     assert data.count(b"/Type /Page") - data.count(b"/Type /Pages") == 4
+
+
+def test_figures_in_signal_subfolders_are_found(tmp_path):
+    """Notebooks 01 and 02 save into Figures/<collect>/<signal>/ (tracking_io.figures_dir)."""
+    before = snapshot_figures(tmp_path)
+    (tmp_path / "GPS_L5").mkdir()
+    (tmp_path / "GPS_L5" / "09_position_enu.png").write_bytes(b"1")
+    (tmp_path / "BDS_B2A").mkdir()
+    (tmp_path / "BDS_B2A" / "09_position_enu.png").write_bytes(b"2")
+    found = new_or_changed_figures(tmp_path, before)
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in found) == [
+        "BDS_B2A/09_position_enu.png", "GPS_L5/09_position_enu.png"]

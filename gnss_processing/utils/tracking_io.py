@@ -277,6 +277,34 @@ def tracking_path(
     )
 
 
+def figures_dir(
+    collects_dir: str | Path,
+    experiment_name: str,
+    collect_id: str,
+    signal_type_id: str | None = None,
+    *,
+    variant: str = "",
+) -> Path:
+    """
+    Where a notebook saves the figures of one collect, and of one signal.
+
+    `<collects>/<experiment>/Figures/<collect_id>/<signal_type_id>[_<variant>]/`.
+
+    Why one folder for each signal: notebooks 01 and 02 save figures under fixed
+    names (`02b_acquisition_peak_snr_all_prns.png`, `09_position_enu.png`). One L5
+    collect carries GPS L5, BDS B2a and Galileo E5a, so without this folder the
+    run of one signal overwrote the figures of the other two. `variant` keeps a
+    BOC(6,1) comparison run (D-077) apart, as in `tracking_filename`.
+
+    With `signal_type_id=None` the result is the collect folder itself. Notebook
+    00 uses it, because its figures are about the samples, not about a signal.
+    """
+    folder = Path(collects_dir) / experiment_name / "Figures" / collect_id
+    if signal_type_id is None:
+        return folder
+    return folder / (f"{signal_type_id}_{variant}" if variant else signal_type_id)
+
+
 def save_tracking_results(
     path: str | Path,
     channels: dict,
