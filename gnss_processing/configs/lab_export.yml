@@ -1,0 +1,35 @@
+# Settings of scripts/export_to_lab.py (D-117, D-118).
+#
+# The script makes the SeNSe Lab GitLab copy of gnss_processing from the HERON
+# repository.  The GitLab server refuses a push bigger than 1 MiB, so the copy
+# leaves out large files and the saved notebook outputs, and the script pushes
+# it in small steps.  The same input always gives the same commits, so each
+# later export is a fast-forward of the GitLab branch.
+
+# Folder of HERON that becomes the GitLab project.
+prefix: gnss_processing
+
+# Git remote of the GitLab project, and its branch.
+remote: lab
+branch: main
+
+# Local HERON branch that holds the finished export.
+export_branch: lab-clean
+
+# Largest push the server accepts, in KiB.  The server limit is 1024 KiB; keep
+# a margin for the pack header and the protocol.
+max_push_kib: 1000
+
+# Files left out of every commit of the copy (paths inside the prefix).
+# Do not change this list after the first push: a new list gives new commit
+# hashes, and GitLab then refuses the push as not a fast-forward.
+drop_paths:
+  - tests/data/l5_flight_antenna_slice/l5_flight_antenna_first_1p5s.dat   # 75 MB IQ slice; no code reads it
+  - docs/icd/BDSBAS_B1C_ICD.pdf                # public ICD
+  - docs/icd/BDS_B1C_OpenService_ICD.pdf       # public ICD
+  - docs/icd/BDS_B2a_ICD.pdf                   # public ICD
+  - docs/BDS_tracking_and_positioning.pdf      # report; HERON keeps it
+
+# Clear the outputs and execution counts of every .ipynb in the copy.  The lab
+# computer runs the notebooks; it does not need old figures.
+strip_notebook_outputs: true

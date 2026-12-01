@@ -9,38 +9,51 @@ code that you change on your own computer.
 | Part | Where | What it does |
 |---|---|---|
 | HERON repository | Your PC; GitHub (`origin`) | The full project. You change the code here. |
-| `gnss_processing` project | SeNSe Lab GitLab (remote `lab`) | Only the `gnss_processing/` folder, with its own history. Lab policy asks for all code in GitLab. |
-| Clone on morton7 | `~/gnss_processing` (your choice) | Pulls from GitLab. Runs the batches. The data stays on morton7. |
+| `gnss_processing_heron` project | SeNSe Lab GitLab (remote `lab`) | Only the `gnss_processing/` folder, with its own history. Lab policy asks for all code in GitLab. |
+| Clone on morton7 | `~/gnss_processing_heron` (your choice) | Pulls from GitLab. Runs the batches. The data stays on morton7. |
 | Batch runner | `python -m batch` | Runs many notebook jobs one after the other, for hours or days. |
 
 The flow of a change:
 
 ```
 your PC: edit + test + commit in HERON
-   -> git subtree push (gnss_processing/ only) -> GitLab
+   -> scripts/export_to_lab.py build + push (gnss_processing/ only) -> GitLab
       -> morton7: git pull -> start a batch -> read the summary
 ```
 
+### The GitLab copy is not identical to HERON (D-118)
+
+The lab GitLab refuses a push bigger than 1 MiB. So the GitLab copy:
+
+- leaves out the files in `configs/lab_export.yml` (`drop_paths`): the 75 MB
+  IQ test slice, the BeiDou ICD PDFs and the BeiDou report PDF;
+- has no saved outputs in the notebooks (no old figures);
+- goes up in many small pushes. A commit that is too big goes up in parts,
+  under temporary tags that the script deletes at the end.
+
+The rewrite is deterministic. The same HERON history always gives the same
+GitLab commits, so each later export only adds commits. **Do not change
+`drop_paths` after the first push**: a new list gives new commit hashes, and
+GitLab then refuses the push. A new file bigger than 1 MiB (for example a PDF)
+also fails; keep such files out of `gnss_processing/`, or ask the lab to raise
+the push limit.
+
 ## 2. Set up GitLab (one time, on your PC)
 
+Done on 2026-12-01 for `auhu3530/gnss_processing_heron`. For a new project:
+
 1. Log in to <https://sensegitlab.colorado.edu/> with your identikey.
-2. Make a new, empty project named `gnss_processing`. Do not let GitLab add a
-   README. Use the visibility level that the lab asks for.
-3. Add the GitLab project as a second remote of the HERON repository. Use the
-   URL that GitLab shows for the new project:
+2. Make a new, empty project. Do not let GitLab add a README.
+3. Make a personal access token (User settings > Access tokens) for that
+   project, with the **Repository > Code** permission set to read and write. Git
+   asks for it at the first push: user name = identikey, password = token.
+4. Add the GitLab project as a second remote of the HERON repository:
 
    ```powershell
-   git remote add lab https://sensegitlab.colorado.edu/<your-user>/gnss_processing.git
+   git remote add lab https://sensegitlab.colorado.edu/auhu3530/gnss_processing_heron.git
    ```
 
-4. Send the `gnss_processing/` folder and its history to GitLab:
-
-   ```powershell
-   git subtree push --prefix=gnss_processing lab main
-   ```
-
-`git subtree push` uses only committed work. Commit first. The first push reads
-all of the HERON history, so it can take some minutes.
+5. Build the export and push it (section 4).
 
 ## 3. Set up morton7 (one time)
 
@@ -58,8 +71,8 @@ terminal. Then:
 2. Clone the project and run the setup script:
 
    ```bash
-   git clone --recurse-submodules git@sensegitlab.colorado.edu:<your-user>/gnss_processing.git ~/gnss_processing
-   cd ~/gnss_processing
+   git clone --recurse-submodules git@sensegitlab.colorado.edu:auhu3530/gnss_processing_heron.git ~/gnss_processing_heron
+   cd ~/gnss_processing_heron
    bash scripts/setup_linux.sh
    ```
 
@@ -81,23 +94,25 @@ On your PC, in the HERON repository:
 git add gnss_processing
 git commit -m "Describe the change"
 git push origin
-git subtree push --prefix=gnss_processing lab main
+python gnss_processing/scripts/export_to_lab.py build   # about 3 minutes
+python gnss_processing/scripts/export_to_lab.py plan    # optional: shows the steps
+python gnss_processing/scripts/export_to_lab.py push
 ```
+
+The export uses only committed work. Use the Python of the gnss_processing
+environment (it needs PyYAML).
 
 On morton7:
 
 ```bash
-cd ~/gnss_processing
+cd ~/gnss_processing_heron
 git pull --recurse-submodules
 bash scripts/setup_linux.sh      # only when pyproject.toml or uv.lock changed
 ```
 
-Do not edit code on morton7. If you must make a fix there, commit it and push
-it to GitLab. Then get it into HERON on your PC:
-
-```powershell
-git subtree pull --prefix=gnss_processing lab main
-```
+**Do not edit code on morton7.** The GitLab copy is a rewritten export, so a
+commit made there cannot go back into HERON, and the next export refuses to
+push over it. Make each change in HERON on your PC.
 
 ## 5. Run a batch
 
