@@ -105,13 +105,28 @@ def test_notebook_01_tracks_b1c_with_the_boc_discriminator():
         ("win32", "gnss-processing", ".venv/Scripts/python.exe"),
     ],
 )
-def test_runner_defaults_follow_the_operating_system(platform, kernel, python_tail):
+def test_runner_defaults_follow_the_operating_system(platform, kernel, python_tail, monkeypatch):
     """One command line must work in the Linux boot and in the Windows boot."""
+    monkeypatch.setattr(runner, "_load_dotenv", lambda: None)
+    monkeypatch.delenv(runner.PYTHON_ENV_KEY, raising=False)
+    monkeypatch.delenv(runner.KERNEL_ENV_KEY, raising=False)
     python, name = runner.platform_defaults(platform)
     assert name == kernel
     assert Path(python).as_posix().endswith(python_tail)
 
 
-def test_runner_refuses_an_unknown_operating_system():
+def test_runner_refuses_an_unknown_operating_system(monkeypatch):
+    monkeypatch.setattr(runner, "_load_dotenv", lambda: None)
+    monkeypatch.delenv(runner.PYTHON_ENV_KEY, raising=False)
     with pytest.raises(SystemExit):
         runner.platform_defaults("plan9")
+
+
+def test_environment_keys_win_over_the_platform_table(monkeypatch):
+    """A standalone clone on a lab computer sets its interpreter in .env (D-117)."""
+    monkeypatch.setattr(runner, "_load_dotenv", lambda: None)
+    monkeypatch.setenv(runner.PYTHON_ENV_KEY, ".venv/bin/python")
+    monkeypatch.setenv(runner.KERNEL_ENV_KEY, "gnss-processing")
+    python, name = runner.platform_defaults("linux")
+    assert name == "gnss-processing"
+    assert Path(python) == runner.REPO_ROOT / ".venv" / "bin" / "python"

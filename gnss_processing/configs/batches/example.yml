@@ -1,0 +1,58 @@
+# Example batch file for `python -m batch` (D-117).
+#
+# Copy this file, give it a new batch_name, and list your jobs.  Then:
+#   python -m batch plan  configs/batches/<file>.yml   # check the tasks; runs nothing
+#   scripts/start_batch.sh configs/batches/<file>.yml  # start it in tmux (lab computer)
+#
+# The runner keeps a state file.  Start the same file again and it runs only the
+# tasks that did not pass.  Add --retry-failed to run failed tasks again.
+
+# Names the batch folder: <state_dir> or <OUTPUTS_PATH>/batches/<batch_name>/.
+# Letters, digits, '_', '.', '-' only.
+batch_name: example
+
+# Folder for state.json, summary.md, logs/ and notebooks/.  null: the default above.
+state_dir: null
+
+# Folder of experiments (each with a metadata.yml).  null: COLLECTS_PATH from .env.
+# A relative path is relative to this file.
+collects_dir: null
+
+defaults:
+  # Time limit of one task, in seconds.  The runner stops the task at the limit.
+  job_timeout_s: 43200        # 12 h
+  # Time limit of one notebook cell, for kind "notebook" (run_notebook.py --timeout).
+  # Kind "pipeline" uses cell_timeout_s of configs/pipeline_gui.yml instead.
+  cell_timeout_s: 7200
+  # How many times to run a failed task again at once.  0: no retry.
+  retries: 0
+  # The batch stops before a task when the outputs disk has less free space (GB).
+  min_free_gb: 20
+
+jobs:
+  # Kind "pipeline": notebooks 00, 01 and 02 on channels of one experiment, the
+  # same as the pipeline window (python -m pipeline_gui).  Each channel is its own
+  # task, named <name>.ch<N>, with its own PDF report.
+  - name: flight_20261116
+    kind: pipeline
+    experiment: "20261116_HERON_Payload"   # experiment folder name, not the exp index
+    channels: all                   # or a list, e.g. [0, 2]
+    notebooks: ["00", "01", "02"]
+    # signals: [GpsL1CA, GpsL5]     # default: the band's signals in pipeline_gui.yml
+    # args: ["--reference", "40.0076, -105.2659, 1620"]   # more pipeline_gui options
+
+  # Kind "notebook": one run of scripts/run_notebook.py.  Each value under "set"
+  # is Python source text, so a text value needs its own quotes.
+  - name: openloop_synthetic_check
+    kind: notebook
+    notebook: "03"
+    set:
+      DATA_MODE: '"synthetic"'
+    # after: [flight_20261116]        # wait for every task of these jobs to pass
+    timeout_s: 3600
+
+  # Kind "script": any Python script of this repository, with arguments.
+  # - name: story_figures
+  #   kind: script
+  #   script: scripts/oct01_story_figures.py
+  #   args: []

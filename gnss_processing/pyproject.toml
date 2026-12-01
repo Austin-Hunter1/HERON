@@ -18,6 +18,16 @@ dependencies = [
     "pyproj>=3.6",
 ]
 
+# Groups for `uv sync` in a standalone clone (D-117), for example on a lab
+# computer.  "run" has what scripts/run_notebook.py and the batch runner need to
+# execute the notebooks headless; "test" has the test runner.
+[dependency-groups]
+run = ["nbconvert>=7.16", "ipykernel>=6.29"]
+test = ["pytest>=8.4"]
+
+[tool.uv]
+default-groups = ["run", "test"]
+
 [tool.poetry]
 packages = [{include = "utils"}]
 

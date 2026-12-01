@@ -1,0 +1,6 @@
+# Used only when gnss_processing is its own repository (the SeNSe Lab GitLab copy,
+# D-117).  Inside the HERON repository, git reads HERON's top-level .gitmodules
+# and ignores this file.  Keep the two entries for gnss-tools the same.
+[submodule "submodules/gnss-tools"]
+	path = submodules/gnss-tools
+	url = https://github.com/cu-sense-lab/gnss-tools.git
