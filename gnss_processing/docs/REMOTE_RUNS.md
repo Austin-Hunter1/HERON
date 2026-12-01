@@ -55,10 +55,21 @@ Done on 2026-12-01 for `auhu3530/gnss_processing_heron`. For a new project:
 
 5. Build the export and push it (section 4).
 
-## 3. Set up morton7 (one time)
+## 3. Set up the run computer (one time)
 
-Connect with X2Go (session type MATE, host `morton7.int.colorado.edu`). Open a
-terminal. Then:
+The batches run on **sense-process1** (D-117). The flight data is at
+`/media/newstore3/platform-uas/rrf2/`, which the servers mount and morton7 does
+not. Connect with X2Go to morton7, open a terminal, and log in to the server:
+
+```bash
+ssh auhu3530@sense-process1.int.colorado.edu
+```
+
+The two servers share one home folder, which is not the morton7 home folder.
+SSH to GitLab is closed from the lab computers, so clone over HTTPS with your
+GitLab token (`git config --global credential.helper store` first, then the
+token is the password). The SSH key steps below apply only if the lab opens
+GitLab SSH. Then:
 
 1. Give morton7 access to GitLab. Make an SSH key and add the public key in
    GitLab (User settings > SSH Keys), as in the lab GitLab slides:
