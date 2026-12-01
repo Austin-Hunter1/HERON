@@ -509,7 +509,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "dotenv", specifier = ">=0.9.9,<0.10.0" },
-    { name = "gnss-tools", directory = "D:/03_Projects/UAS_GNSS-R_HERON/00_git/gnss_processing/submodules/gnss-tools" },
+    { name = "gnss-tools", directory = "submodules/gnss-tools" },
     { name = "h5py", specifier = ">=3.15.1,<4.0.0" },
     { name = "matplotlib", specifier = ">=3.10.7,<4.0.0" },
     { name = "numpy", specifier = ">=1.26.0,<3.0.0" },
@@ -528,7 +528,7 @@ test = [{ name = "pytest", specifier = ">=8.4" }]
 [[package]]
 name = "gnss-tools"
 version = "0.1.0"
-source = { directory = "D:/03_Projects/UAS_GNSS-R_HERON/00_git/gnss_processing/submodules/gnss-tools" }
+source = { directory = "submodules/gnss-tools" }
 dependencies = [
     { name = "hatanaka" },
     { name = "numba" },

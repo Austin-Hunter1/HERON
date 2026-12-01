@@ -32,6 +32,8 @@ if ! command -v uv >/dev/null; then
     cat >&2 <<'EOF'
 uv is missing. uv installs into your home folder and needs no admin rights:
     curl -LsSf https://astral.sh/uv/install.sh | sh
+or, when curl is missing (as on sense-process1):
+    wget -qO- https://astral.sh/uv/install.sh | sh
 Then open a new terminal (or run: source ~/.local/bin/env) and run this script again.
 EOF
     exit 1
