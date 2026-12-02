@@ -46,7 +46,13 @@ class TaskState:
 class BatchState:
     """Read, change and save the state file.  Each save replaces the file in one step."""
 
-    def __init__(self, path: Path, task_ids: list[str]):
+    def __init__(self, path: Path, task_ids: list[str], *, recover: bool = True):
+        """
+        `recover=True` is for a runner that starts: a task marked "running" was
+        stopped by a crash, a restart or a kill, so it becomes pending.
+        `recover=False` is for `python -m batch status`: it only reads, and a
+        task can be running now in another process.
+        """
         self.path = path
         self.tasks: dict[str, TaskState] = {}
         old = {}
@@ -56,9 +62,7 @@ class BatchState:
             entry = old.get(task_id)
             self.tasks[task_id] = TaskState(**entry) if entry else TaskState()
         for entry in self.tasks.values():
-            # A task marked "running" at start-up was stopped by a crash, a
-            # restart or a kill.  Run it again.
-            if entry.status == RUNNING:
+            if recover and entry.status == RUNNING:
                 entry.status = PENDING
                 entry.message = "interrupted; runs again"
 

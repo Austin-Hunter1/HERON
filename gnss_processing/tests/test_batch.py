@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+
 from batch.config import BatchConfigError, load_batch
 from batch.jobs import build_command, expand
 from batch.runner import BatchPaths, run_batch, run_command
@@ -206,3 +207,13 @@ def test_run_command_logs_and_stops_at_time_limit(tmp_path):
     assert code == 0 and "hello" in log.read_text()
     code, message = run_command([sys.executable, "-c", "import time; time.sleep(30)"], log, 1, dict(os.environ))
     assert code is None and "time limit" in message
+
+
+def test_status_read_keeps_a_running_task_running(tmp_path):
+    """`python -m batch status` reads while a runner works: it must not show "interrupted"."""
+    path = tmp_path / "state.json"
+    state = BatchState(path, ["a"])
+    state.tasks["a"].status = RUNNING
+    state.save()
+    assert BatchState(path, ["a"], recover=False).tasks["a"].status == RUNNING
+    assert BatchState(path, ["a"]).tasks["a"].status == PENDING

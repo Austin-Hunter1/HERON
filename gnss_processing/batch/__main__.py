@@ -86,9 +86,12 @@ def main(argv: list[str] | None = None) -> int:
         if not paths.state.is_file():
             print(f"No state file yet: {paths.state}. The batch has not started.")
             return 0
-        state = BatchState(paths.state, [t.task_id for t in tasks])
+        # recover=False: only read.  A runner can work on a task now; this
+        # command must show it as running, not as interrupted.
+        state = BatchState(paths.state, [t.task_id for t in tasks], recover=False)
         for task_id, t in state.tasks.items():
-            print(f"{task_id:<40}{t.status:<9}tries {t.attempts}  {t.finished or ''}  {t.message}")
+            when = f"since {t.started}" if t.status == "running" else (t.finished or "")
+            print(f"{task_id:<40}{t.status:<9}tries {t.attempts}  {when}  {t.message}")
         print("Totals: " + ", ".join(f"{k} {v}" for k, v in state.counts().items() if v))
         print(f"Logs: {paths.logs}")
         return 0
