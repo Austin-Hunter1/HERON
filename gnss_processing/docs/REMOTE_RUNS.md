@@ -202,7 +202,50 @@ uv run --frozen python -m utils.segment_join gaps rrf2 --date 20261118
 uv run --frozen python -m batch plan configs/batches/rrf2_20261118.yml
 ```
 
-## 6. What the runner does when something goes wrong
+## 6. Copy the results to your PC (D-124)
+
+The reports and tracking files stay on the server. Copy them to your PC with:
+
+```powershell
+cd D:\03_Projects\UAS_GNSS-R_HERON\00_git\gnss_processing
+.venv\Scripts\python.exe -m utils.server_sync pull sense-process1 --dry-run   # list only
+.venv\Scripts\python.exe -m utils.server_sync pull sense-process1
+```
+
+- The VPN must be on. sense-process1 does not accept SSH from the VPN, so the
+  copy goes through morton7 (`ssh -J`). The two hosts each ask for your
+  password, and the command makes two ssh calls (list, then copy): you type
+  your password four times. An SSH key removes the questions (see below).
+- It copies only the files that are new or changed since the last pull. It
+  never deletes a file, on the server or on your PC.
+- It copies `reports/` and `tracking/` of `~/gnss_outputs`. It does not copy
+  `tmp_join/` or `batches/`.
+- The files go to `<OUTPUTS_PATH>/sense-process1/`, with the server layout:
+
+  ```
+  D:\01_Data\outputs\                    OUTPUTS_PATH on the PC
+    reports\  tracking\  ...             runs made on the PC
+    sense-process1\                      copy of the server runs
+      reports\<experiment>\<run>\        report.pdf, figures\, notebooks\, run_settings.json
+      tracking\<experiment>\             tracking .h5 files (notebook 01)
+      sync_log.txt                       one line for each pull
+  ```
+
+- The settings (hosts, folders, local folder, free-space limit) are in
+  `configs/server_sync.yml`.
+
+**SSH key (optional, one time).** In PowerShell on your PC:
+
+```powershell
+ssh-keygen -t ed25519
+type $HOME\.ssh\id_ed25519.pub | ssh auhu3530@morton7.int.colorado.edu "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
+type $HOME\.ssh\id_ed25519.pub | ssh -J auhu3530@morton7.int.colorado.edu auhu3530@sense-process1.int.colorado.edu "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
+```
+
+morton7 and the servers have different home folders, so the key goes to both.
+Protect the key with a passphrase when `ssh-keygen` asks.
+
+## 7. What the runner does when something goes wrong
 
 | Event | What happens |
 |---|---|
