@@ -130,3 +130,17 @@ def test_environment_keys_win_over_the_platform_table(monkeypatch):
     python, name = runner.platform_defaults("linux")
     assert name == "gnss-processing"
     assert Path(python) == runner.REPO_ROOT / ".venv" / "bin" / "python"
+
+
+def test_dotenv_copies_only_the_interpreter_keys(tmp_path, monkeypatch):
+    """A plain COLLECTS_PATH in .env must not reach the kernel as a shell value."""
+    (tmp_path / ".env").write_text(
+        "COLLECTS_PATH=/linux/collects\nGNSS_NOTEBOOK_KERNEL=k\nGNSS_NOTEBOOK_PYTHON=py\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
+    for key in ("COLLECTS_PATH", "GNSS_NOTEBOOK_KERNEL", "GNSS_NOTEBOOK_PYTHON"):
+        monkeypatch.delenv(key, raising=False)
+    runner._load_dotenv()
+    import os
+    assert os.environ.get("GNSS_NOTEBOOK_KERNEL") == "k"
+    assert os.environ.get("GNSS_NOTEBOOK_PYTHON") == "py"
+    assert "COLLECTS_PATH" not in os.environ

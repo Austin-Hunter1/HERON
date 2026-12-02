@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -86,7 +87,13 @@ KERNEL_ENV_KEY = "GNSS_NOTEBOOK_KERNEL"
 
 def _load_dotenv() -> None:
     """
-    Read `.env` into the environment, without overriding values set in the shell.
+    Copy the two interpreter keys from `.env` into the environment, without
+    overriding values set in the shell.
+
+    Why only these two: a key copied into the environment reaches the kernel as
+    a shell value, and a shell value wins over the per-platform keys of `.env`
+    (`COLLECTS_PATH_WINDOWS` and so on, see `utils/environment_variables.py`).
+    Copying all of `.env` sent the Linux `COLLECTS_PATH` to a Windows kernel.
 
     Why it is optional: this script can run with an interpreter that does not have
     python-dotenv.  Then only the shell values apply.
@@ -95,7 +102,10 @@ def _load_dotenv() -> None:
         import dotenv
     except ImportError:
         return
-    dotenv.load_dotenv(REPO_ROOT / ".env")
+    values = dotenv.dotenv_values(REPO_ROOT / ".env")
+    for key in (PYTHON_ENV_KEY, KERNEL_ENV_KEY):
+        if values.get(key) and key not in os.environ:
+            os.environ[key] = values[key]
 
 
 def platform_defaults(platform: str | None = None) -> tuple[str, str]:
@@ -107,8 +117,6 @@ def platform_defaults(platform: str | None = None) -> tuple[str, str]:
     that has no entry is a clear error, not a silent guess.  The environment keys
     `GNSS_NOTEBOOK_PYTHON` and `GNSS_NOTEBOOK_KERNEL` win over the table.
     """
-    import os
-
     _load_dotenv()
     env_python, env_kernel = os.environ.get(PYTHON_ENV_KEY), os.environ.get(KERNEL_ENV_KEY)
     if env_python and env_kernel:
