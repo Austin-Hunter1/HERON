@@ -147,6 +147,17 @@ push over it. Make each change in HERON on your PC.
    The batch runs in a tmux session (or under `nohup` when tmux is missing).
    You can close X2Go. The batch continues.
 
+   Before it starts, the script shows the cores and the load of the computer,
+   and asks how many **tracking processes** each task uses (D-120). Notebook
+   01 splits the satellites over these processes. Each process uses about one
+   core and 0.5 GB. Press Enter for the default (8). The server is shared:
+   when the load is near the number of cores, choose fewer. Give the number on
+   the command line to skip the question:
+
+   ```bash
+   bash scripts/start_batch.sh configs/batches/flights_nov.yml --tracking-processes 4
+   ```
+
 4. Look at it later:
 
    ```bash
