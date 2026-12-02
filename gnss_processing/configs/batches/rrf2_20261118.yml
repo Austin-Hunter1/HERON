@@ -1,0 +1,39 @@
+# RRF2 (risk-reduction flight 2), 2026-11-18: notebooks 00, 01 and 02 on each
+# logging block of each band and antenna (D-119).  No notebook 03 on RRF2 data.
+#
+# The source files are one-minute segments.  For each task the runner joins one
+# channel block into <OUTPUTS_PATH>/tmp_join/<collect id>/, runs the notebooks on
+# it, and deletes the joined file.  The notebook results stay in OUTPUTS_PATH.
+#
+# First look at the blocks and gaps (reads only):
+#   uv run --frozen python -m utils.segment_join gaps rrf2 --date 20261118
+#   uv run --frozen python -m batch plan configs/batches/rrf2_20261118.yml
+# Then start it:
+#   bash scripts/start_batch.sh configs/batches/rrf2_20261118.yml
+
+batch_name: rrf2_20261118
+state_dir: null
+collects_dir: null
+
+defaults:
+  job_timeout_s: 43200        # 12 h for one channel block
+  cell_timeout_s: 7200
+  retries: 0
+  # Checked before each task, and again in the task with the size of its join.
+  min_free_gb: 50
+
+jobs:
+  - name: rrf2_1118
+    kind: segmented
+    # Source in configs/segment_sources.yml.
+    source: rrf2
+    # Blocks that start on these dates (YYYYMMDD, computer clock UTC).
+    dates: ["20261118"]
+    # null or left out: all bands and antennas of the source.
+    bands: null
+    antennas: null
+    notebooks: ["00", "01", "02"]
+    # null: the band's signals that are on in configs/pipeline_gui.yml.
+    signals: null
+    # Extra pipeline_gui arguments, for example ["--track-duration-s", "60"].
+    args: []

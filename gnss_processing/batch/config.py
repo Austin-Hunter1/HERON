@@ -16,7 +16,7 @@ from typing import Any
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-JOB_KINDS = ("pipeline", "notebook", "script")
+JOB_KINDS = ("pipeline", "notebook", "script", "segmented")
 PIPELINE_NOTEBOOKS = ("00", "01", "02")
 NOTEBOOK_IDS = ("00", "01", "02", "03")
 # A job name becomes part of a file name.  Keep it to safe characters.
@@ -48,6 +48,8 @@ class JobSpec:
     - pipeline: `experiment`, `channels`, `notebooks`, `signals`, `args`
     - notebook: `notebook`, `overrides`, `stop_before`
     - script:   `script`, `args`
+    - segmented: `source`, `dates`, `bands`, `antennas`, `notebooks`, `signals`, `args`
+      (one-minute segment recordings, joined per block for the run; D-119)
     """
 
     name: str
@@ -65,6 +67,11 @@ class JobSpec:
     stop_before: str | None = None
     script: str | None = None
     args: tuple[str, ...] = ()
+    source: str | None = None
+    """Name of a source in configs/segment_sources.yml (kind segmented)."""
+    dates: tuple[str, ...] | None = None
+    bands: tuple[str, ...] | None = None
+    antennas: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -187,6 +194,25 @@ def _parse_job(data: Any, index: int) -> JobSpec:
         common["overrides"] = {k: str(v) for k, v in overrides.items()}
         if data.get("stop_before") is not None:
             common["stop_before"] = str(data["stop_before"])
+    elif kind == "segmented":
+        allowed |= {"source", "dates", "bands", "antennas", "notebooks", "signals"}
+        source = _require(data, "source", where)
+        if not isinstance(source, str) or not source.strip():
+            raise BatchConfigError(f"'{where}source' must be a source name of configs/segment_sources.yml.")
+        common["source"] = source.strip()
+        for key in ("dates", "bands", "antennas", "signals"):
+            if data.get(key) is not None:
+                common[key] = _string_list([str(v) for v in data[key]] if isinstance(data[key], list)
+                                           else data[key], where + key)
+        for date in common.get("dates", ()):
+            if not re.fullmatch(r"[0-9]{8}", date):
+                raise BatchConfigError(f"'{where}dates' values must be YYYYMMDD, got {date!r}.")
+        if data.get("notebooks") is not None:
+            notebooks = tuple(str(n) for n in data["notebooks"]) if isinstance(data["notebooks"], list) else ()
+            if not notebooks or any(n not in PIPELINE_NOTEBOOKS for n in notebooks):
+                raise BatchConfigError(f"'{where}notebooks' must be a list from {PIPELINE_NOTEBOOKS}, "
+                                       f"got {data['notebooks']!r}.")
+            common["notebooks"] = notebooks
     else:
         allowed |= {"script"}
         script = _require(data, "script", where)

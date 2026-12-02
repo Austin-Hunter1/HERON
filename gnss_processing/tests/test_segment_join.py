@@ -1,0 +1,241 @@
+"""
+Tests of the segment join (D-119) and of the `segmented` batch job kind.
+
+The tests make small synthetic segment files in the RRF2 layout: a .sc8 data
+file and a .usrp index with one 21-byte record per 1 ms.  The sample rate is
+4 kS/s, so one record holds 4 samples (8 bytes).  No real data is needed.
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+
+from batch.config import BatchConfigError, load_batch
+from batch.jobs import build_command, expand
+from batch.runner import remove_segment_tmp
+from batch.segmented_task import find_channel_block, joined_bytes, tmp_dir_for
+from utils import segment_join as sj
+
+RATE_MSPS = 0.004
+SAMPLES_PER_RECORD = 4
+RECORD = struct.Struct("<IddB")
+SOURCE_TEMPLATE = {
+    "band_dirs": {"L1": "l1", "L2": "l2"},
+    "name_pattern": (r"^GPS(?P<band>L[125])_(?P<freq_mhz>[0-9.]+)_(?P<rate_msps>[0-9.]+)_"
+                     r"(?P<antenna>A[0-9]+)_(?P<date>[0-9]{8})_(?P<time>[0-9]{6})_(?P<field>[0-9]{6})_"
+                     r"(?P<device>USRP[0-9]+)_(?P<tag>[A-Z0-9]+)$"),
+    "data_suffix": ".sc8", "index_suffix": ".usrp", "record_struct": "<IddB",
+    "record_duration_s": 0.001, "device_time_field": 1, "host_time_field": 2, "flag_field": 3,
+    "sample_format": {"bit_depth": 8, "is_complex": True, "is_integer": True, "is_signed": True,
+                      "is_i_lsb": True},
+    "gap_tolerance_s": 1.0e-6, "tmp_subdir": "tmp_join",
+}
+
+
+def write_source(tmp_path: Path) -> Path:
+    """Write a segment_sources.yml whose source 'test' has its root in tmp_path."""
+    root = tmp_path / "data"
+    for folder in ("l1", "l2"):
+        (root / folder).mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "segment_sources.yml"
+    path.write_text(yaml.safe_dump({"sources": {"test": {"root": str(root), **SOURCE_TEMPLATE}}}),
+                    encoding="utf-8")
+    return path
+
+
+def segment(tmp_path: Path, band: str, antenna: str, hhmmss: str, radio_times: list[float],
+            *, fill: int = 1, flag: int = 0, extra_bytes: int = 0) -> None:
+    """
+    Write one segment.  `radio_times` gives the radio time of each record; an
+    empty list makes an empty segment (a minute with no recording).
+    """
+    stem = f"GPS{band}_1575.42_{RATE_MSPS}_{antenna}_20261118_{hhmmss}_000001_USRP1_GPS{band}"
+    folder = tmp_path / "data" / band.lower()
+    with open(folder / f"{stem}.usrp", "wb") as f:
+        f.writelines(RECORD.pack(i, t, 1.8e9 + t, flag) for i, t in enumerate(radio_times))
+    data = np.full(len(radio_times) * SAMPLES_PER_RECORD * 2 + extra_bytes, fill, dtype=np.int8)
+    data.tofile(folder / f"{stem}.sc8")
+
+
+def ms(start: float, count: int) -> list[float]:
+    """Radio times of `count` records with no gap, from `start` seconds."""
+    return [start + 0.001 * i for i in range(count)]
+
+
+@pytest.fixture
+def source(tmp_path):
+    """Two L1 A1 blocks (cut by an empty minute) and one L2 A1 block in parallel."""
+    path = write_source(tmp_path)
+    segment(tmp_path, "L1", "A1", "160000", ms(100.0, 5), fill=1)
+    segment(tmp_path, "L1", "A1", "160100", ms(100.010, 3), fill=2)   # 5 ms gap before it
+    segment(tmp_path, "L1", "A1", "160200", [])                        # end of block
+    segment(tmp_path, "L1", "A1", "160300", ms(300.0, 4), fill=3)
+    segment(tmp_path, "L2", "A1", "160000", ms(100.0, 6), fill=4, flag=1)
+    return sj.load_source("test", path)
+
+
+# ---------------------------------------------------------------- scan and blocks
+
+def test_scan_reads_name_fields_and_record_counts(source):
+    files = sj.scan_files(source)
+    assert len(files) == 5
+    first = min((f for f in files if f.band == "L1"), key=lambda f: f.name_time)
+    assert first.antenna == "A1" and first.records == 5
+    assert first.samp_rate_hz == pytest.approx(4000.0)
+    assert first.center_freq_hz == pytest.approx(1575.42e6)
+
+
+def test_blocks_are_cut_at_empty_files(source):
+    blocks = sj.find_blocks(source, sj.scan_files(source))
+    ids = [[c.collect_id for c in b.channels] for b in blocks]
+    # The L2 block runs at the same time as the first L1 block: one experiment.
+    assert ids == [["20261118_160000_l1_a1", "20261118_160000_l2_a1"], ["20261118_160300_l1_a1"]]
+    assert len(blocks[0].channels[0].files) == 2
+    assert blocks[1].experiment == "test_20261118_160300"
+
+
+def test_date_filter(source):
+    assert sj.find_blocks(source, sj.scan_files(source), {"20261119"}) == []
+
+
+# ---------------------------------------------------------------- join
+
+def test_gap_is_filled_with_zero_samples(source, tmp_path):
+    block = sj.find_blocks(source, sj.scan_files(source))[0]
+    exp = sj.write_experiment(source, block, tmp_path / "out", only=("L1", "A1"))
+    data = np.fromfile(exp / "20261118_160000_l1_a1.sc8", dtype=np.int8)
+    per_ms = SAMPLES_PER_RECORD * 2
+    # 5 records of 1, then a 5 ms gap of zeros, then 3 records of 2.
+    expected = np.concatenate([np.full(5 * per_ms, 1), np.zeros(5 * per_ms), np.full(3 * per_ms, 2)])
+    np.testing.assert_array_equal(data, expected.astype(np.int8))
+    manifest = json.loads((exp / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest[0]["gaps"][0]["gap_s"] == pytest.approx(0.005)
+    assert manifest[0]["duration_s"] == pytest.approx(0.013)
+    assert joined_bytes(source, block.channels[0]) == data.size
+
+
+def test_flag_records_are_counted(source):
+    block = sj.find_blocks(source, sj.scan_files(source))[0]
+    l2 = next(c for c in block.channels if c.band == "L2")
+    _plan, summary = sj.plan_gaps(source, l2)
+    assert summary["records_with_flag"] == 6 and summary["gaps"] == []
+
+
+def test_size_mismatch_stops_the_join(tmp_path):
+    cfg = sj.load_source("test", write_source(tmp_path))
+    segment(tmp_path, "L1", "A1", "160000", ms(0.0, 3), extra_bytes=5)
+    block = sj.find_blocks(cfg, sj.scan_files(cfg))[0]
+    with pytest.raises(sj.SegmentError, match="bytes"):
+        sj.plan_gaps(cfg, block.channels[0])
+
+
+def test_radio_time_going_back_stops_the_join(tmp_path):
+    cfg = sj.load_source("test", write_source(tmp_path))
+    segment(tmp_path, "L1", "A1", "160000", ms(10.0, 3))
+    segment(tmp_path, "L1", "A1", "160100", ms(5.0, 3))
+    block = sj.find_blocks(cfg, sj.scan_files(cfg))[0]
+    with pytest.raises(sj.SegmentError, match="goes back"):
+        sj.plan_gaps(cfg, block.channels[0])
+
+
+def test_metadata_is_readable_by_the_catalog(source, tmp_path):
+    from utils import catalog
+
+    block = sj.find_blocks(source, sj.scan_files(source))[0]
+    sj.write_experiment(source, block, tmp_path / "out", only=("L2", "A1"))
+    channels = catalog.list_channels(tmp_path / "out")
+    assert len(channels) == 1
+    assert channels[0].experiment_index == 0 and channels[0].channel_index == 0
+
+
+def test_task_finds_its_block_by_collect_id(source):
+    _block, channel = find_channel_block(source, "20261118_160300_l1_a1")
+    assert len(channel.files) == 1
+    with pytest.raises(sj.SegmentError, match="no channel block"):
+        find_channel_block(source, "20261118_170000_l1_a1")
+
+
+# ---------------------------------------------------------------- batch job kind
+
+def write_batch(tmp_path: Path, job: dict) -> Path:
+    path = tmp_path / "batch.yml"
+    path.write_text(yaml.safe_dump({
+        "batch_name": "seg",
+        "defaults": {"job_timeout_s": 60, "cell_timeout_s": 30, "retries": 0, "min_free_gb": 5},
+        "jobs": [{"name": "rrf2", "kind": "segmented", "source": "rrf2", **job}],
+    }), encoding="utf-8")
+    return path
+
+
+def test_segmented_job_expands_to_one_task_per_channel_block(tmp_path):
+    cfg = load_batch(write_batch(tmp_path, {"dates": ["20261118"], "bands": ["L1"], "signals": ["GpsL1CA"]}))
+    job = cfg.jobs[0]
+    assert job.notebooks == ("00", "01", "02") and job.dates == ("20261118",)
+    tasks = expand(cfg, catalog=None, segments=lambda j: ["20261118_160000_l1_a1", "20261118_170000_l1_a1"])
+    assert [t.task_id for t in tasks] == ["rrf2.20261118_160000_l1_a1", "rrf2.20261118_170000_l1_a1"]
+    cmd = build_command(tasks[0], cfg, None, "py", tmp_path)
+    assert cmd == ["py", "-m", "batch.segmented_task", "--source", "rrf2",
+                   "--collect-id", "20261118_160000_l1_a1", "--notebooks", "00,01,02",
+                   "--min-free-gb", "5", "--signals", "GpsL1CA"]
+
+
+def test_segmented_job_with_no_block_cannot_run(tmp_path):
+    cfg = load_batch(write_batch(tmp_path, {}))
+    tasks = expand(cfg, catalog=None, segments=lambda j: [])
+    assert tasks[0].error and "no channel block" in tasks[0].error
+
+
+@pytest.mark.parametrize("job, text", [
+    ({"notebooks": ["03"]}, "notebooks"),
+    ({"dates": ["2026-11-18"]}, "dates"),
+    ({"experiment": "x"}, "experiment"),
+])
+def test_bad_segmented_job_is_refused(tmp_path, job, text):
+    with pytest.raises(BatchConfigError, match=text):
+        load_batch(write_batch(tmp_path, job))
+
+
+def test_runner_removes_a_left_tmp_folder(tmp_path):
+    cfg = load_batch(write_batch(tmp_path, {}))
+    task = expand(cfg, catalog=None, segments=lambda j: ["20261118_160000_l1_a1"])[0]
+    left = tmp_dir_for(tmp_path, sj.load_source("rrf2").tmp_subdir, task.segment)
+    (left / "exp").mkdir(parents=True)
+    (left / "exp" / "big.sc8").write_bytes(b"\0" * 10)
+    remove_segment_tmp(task, tmp_path)
+    assert not left.exists()
+
+
+def test_task_joins_runs_and_deletes(source, tmp_path, monkeypatch):
+    """The task makes the join, starts pipeline_gui on experiment 0, channel 0, then deletes the join."""
+    import batch.segmented_task as st
+
+    seen = {}
+
+    class FakeProcess:
+        def __init__(self, cmd, cwd):
+            collects = Path(cmd[cmd.index("--collects") + 1])
+            seen["cmd"] = cmd
+            seen["files"] = sorted(p.name for p in collects.rglob("*") if p.is_file())
+
+        def wait(self):
+            return 0
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(st.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(st.sj, "DEFAULT_CONFIG", tmp_path / "segment_sources.yml")
+    code = st.main(["--source", "test", "--collect-id", "20261118_160000_l1_a1",
+                    "--config", str(tmp_path / "segment_sources.yml"), "--outputs", str(tmp_path / "outputs"),
+                    "--", "--track-duration-s", "1"])
+    assert code == 0
+    assert seen["files"] == ["20261118_160000_l1_a1.sc8", "manifest.json", "metadata.yml"]
+    assert seen["cmd"][-2:] == ["--track-duration-s", "1"]
+    assert "--experiment" in seen["cmd"] and seen["cmd"][seen["cmd"].index("--channel") + 1] == "0"
+    assert not tmp_dir_for(tmp_path / "outputs", "tmp_join", "20261118_160000_l1_a1").exists()

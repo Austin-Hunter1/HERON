@@ -69,7 +69,7 @@ else
 fi
 
 step "Run the batch-runner tests"
-uv run --frozen pytest -q tests/test_batch.py tests/test_run_notebook.py
+uv run --frozen pytest -q tests/test_batch.py tests/test_run_notebook.py tests/test_segment_join.py
 
 step "Done"
 echo "Next: check a batch file, then start it:"

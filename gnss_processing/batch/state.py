@@ -12,7 +12,7 @@ import json
 import os
 import socket
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 PENDING = "pending"
@@ -26,7 +26,7 @@ STATUSES = (PENDING, RUNNING, PASSED, FAILED, BLOCKED)
 
 def now_text() -> str:
     """The time now, UTC, as ISO text, for the state file and the logs."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @dataclass

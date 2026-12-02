@@ -9,6 +9,7 @@ check it with no data on disk.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -38,9 +39,36 @@ class Task:
     depends_on: tuple[str, ...] = ()
     error: str | None = None
     """Set when the task cannot run (for example, the experiment is not found)."""
+    segment: str | None = None
+    """Collect id of the channel block (kind segmented)."""
 
 
-def expand(cfg: BatchConfig, catalog: Catalog) -> list[Task]:
+SegmentLister = Callable[[JobSpec], list[str]]
+"""Gives the collect ids of the channel blocks of a segmented job."""
+
+
+def list_segment_blocks(job: JobSpec) -> list[str]:
+    """
+    The real lister: scan the source of the job with `utils.segment_join`.
+
+    It keeps the blocks that start on `job.dates` and the channels of
+    `job.bands` and `job.antennas` (all when not given).
+    """
+    import sys
+
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from utils import segment_join as sj
+
+    assert job.source is not None
+    cfg = sj.load_source(job.source)
+    blocks = sj.find_blocks(cfg, sj.scan_files(cfg), set(job.dates) if job.dates else None)
+    return [c.collect_id for b in blocks for c in b.channels
+            if (job.bands is None or c.band in job.bands)
+            and (job.antennas is None or c.antenna in job.antennas)]
+
+
+def expand(cfg: BatchConfig, catalog: Catalog, segments: SegmentLister = list_segment_blocks) -> list[Task]:
     """
     Make the ordered task list of the batch.
 
@@ -52,6 +80,24 @@ def expand(cfg: BatchConfig, catalog: Catalog) -> list[Task]:
     ids_of_job: dict[str, list[str]] = {}
     for job in cfg.jobs:
         depends = tuple(tid for name in job.after for tid in ids_of_job[name])
+        if job.kind == "segmented":
+            # One task per channel block: each joins, runs and deletes on its own,
+            # so only one joined file is on the disk at a time (D-119).
+            try:
+                collect_ids = segments(job)
+            except (OSError, ValueError) as exc:
+                tasks.append(Task(job.name, job, depends_on=depends, error=f"segment scan failed: {exc}"))
+                ids_of_job[job.name] = [job.name]
+                continue
+            if not collect_ids:
+                tasks.append(Task(job.name, job, depends_on=depends,
+                                  error="no channel block matches source, dates, bands and antennas."))
+                ids_of_job[job.name] = [job.name]
+                continue
+            for cid in collect_ids:
+                tasks.append(Task(f"{job.name}.{cid}", job, depends_on=depends, segment=cid))
+            ids_of_job[job.name] = [f"{job.name}.{cid}" for cid in collect_ids]
+            continue
         if job.kind != "pipeline":
             tasks.append(Task(job.name, job, depends_on=depends))
             ids_of_job[job.name] = [job.name]
@@ -109,6 +155,14 @@ def build_command(task: Task, cfg: BatchConfig, catalog: Catalog, python: str,
         if job.stop_before:
             cmd += ["--stop-before", job.stop_before]
         return cmd + list(job.args)
+    if job.kind == "segmented":
+        assert job.source is not None and task.segment is not None
+        cmd = [python, "-m", "batch.segmented_task", "--source", job.source,
+               "--collect-id", task.segment, "--notebooks", ",".join(job.notebooks),
+               "--min-free-gb", str(cfg.defaults.min_free_gb)]
+        if job.signals is not None:
+            cmd += ["--signals", ",".join(job.signals)]
+        return cmd + (["--", *job.args] if job.args else [])
     assert job.script is not None
     return [python, str(Path(job.script)), *job.args]
 

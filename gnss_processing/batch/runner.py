@@ -27,8 +27,17 @@ from pathlib import Path
 
 from .config import REPO_ROOT, BatchConfig
 from .jobs import Catalog, Task, build_command
-from .state import (BLOCKED, FAILED, PASSED, PENDING, RUNNING, BatchLock, BatchState, now_text,
-                    write_summary)
+from .state import (
+    BLOCKED,
+    FAILED,
+    PASSED,
+    PENDING,
+    RUNNING,
+    BatchLock,
+    BatchState,
+    now_text,
+    write_summary,
+)
 
 
 class StopRequested(Exception):
@@ -144,6 +153,24 @@ def run_command(cmd: list[str], log_path: Path, timeout_s: float, env: dict[str,
     return code, message
 
 
+def remove_segment_tmp(task: Task, outputs_dir: Path | None) -> None:
+    """
+    Delete the temporary join folder of a segmented task (D-119).
+
+    Why here too: the task deletes its own folder at the end.  But a forced
+    kill (SIGKILL after the time limit) skips that step, and the joined file can
+    be many GB.  This second delete in the runner is the backup.
+    """
+    if task.job.kind != "segmented" or task.segment is None or outputs_dir is None:
+        return
+    # segmented_task puts the repository root on sys.path before it imports utils.
+    from .segmented_task import sj, tmp_dir_for
+
+    assert task.job.source is not None
+    tmp_subdir = sj.load_source(task.job.source).tmp_subdir
+    shutil.rmtree(tmp_dir_for(outputs_dir, tmp_subdir, task.segment), ignore_errors=True)
+
+
 def _install_stop_handlers() -> None:
     """Turn SIGTERM and SIGHUP into `StopRequested`, the same as Ctrl+C."""
 
@@ -226,7 +253,10 @@ def run_batch(cfg: BatchConfig, tasks: list[Task], catalog: Catalog, paths: Batc
                 save()
                 say(f"[run ] {task.task_id} (try {entry.attempts}, limit {timeout_s / 3600:.1f} h)  log: {log_path}")
                 start = time.monotonic()
-                code, message = runner(cmd, log_path, timeout_s, env)
+                try:
+                    code, message = runner(cmd, log_path, timeout_s, env)
+                finally:
+                    remove_segment_tmp(task, outputs_dir)
                 entry.duration_s = round(time.monotonic() - start, 1)
                 entry.finished, entry.exit_code, entry.message = now_text(), code, message
                 entry.status = PASSED if code == 0 else FAILED

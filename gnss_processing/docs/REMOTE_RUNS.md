@@ -165,6 +165,32 @@ All files of a batch are in `<OUTPUTS_PATH>/batches/<batch_name>/`:
 
 The `pipeline` jobs also write their PDF reports, as the pipeline window does.
 
+### One-minute segment recordings (RRF2, D-119)
+
+The RRF2 recorder writes one file per minute for each band and antenna. It
+also writes a file when it does not record: that file is empty. A job of kind
+`segmented` reads this data with no change to the notebooks:
+
+- A **block** is a run of non-empty files. An empty file ends the block.
+- Each task joins **one channel block** (one band, one antenna) into
+  `<OUTPUTS_PATH>/tmp_join/<collect id>/`. Where the radio time in the `.usrp`
+  index jumps, the join writes zero samples for the missing time. So each sample
+  stays at its true time.
+- The task runs notebooks 00, 01 and 02 on the joined file. Then it deletes the
+  joined file, also when a notebook fails or the batch stops. The runner deletes
+  it again as a backup. Only one joined file is on the disk at a time.
+- The source files are only read. Do not write into `/media/newstore3`.
+- Do not run notebook 03 on RRF2 data.
+
+The source settings are in `configs/segment_sources.yml`. The batch file for
+2026-11-18 is `configs/batches/rrf2_20261118.yml`. Look at the blocks and the
+gaps first. These commands only read:
+
+```bash
+uv run --frozen python -m utils.segment_join gaps rrf2 --date 20261118
+uv run --frozen python -m batch plan configs/batches/rrf2_20261118.yml
+```
+
 ## 6. What the runner does when something goes wrong
 
 | Event | What happens |
