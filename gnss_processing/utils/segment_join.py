@@ -60,6 +60,7 @@ class SourceConfig:
     flag_field: int
     sample_format: dict
     gap_tolerance_s: float
+    group_window_s: float
     tmp_subdir: str
 
     @property
@@ -94,7 +95,7 @@ def load_source(name: str, config_path: Path = DEFAULT_CONFIG) -> SourceConfig:
             record_duration_s=float(s["record_duration_s"]), device_time_field=int(s["device_time_field"]),
             host_time_field=int(s["host_time_field"]), flag_field=int(s["flag_field"]),
             sample_format=dict(s["sample_format"]), gap_tolerance_s=float(s["gap_tolerance_s"]),
-            tmp_subdir=str(s["tmp_subdir"]),
+            group_window_s=float(s["group_window_s"]), tmp_subdir=str(s["tmp_subdir"]),
         )
     except KeyError as exc:
         raise SegmentError(f"source '{name}' in {config_path} has no key {exc}.") from exc
@@ -119,12 +120,22 @@ class SegmentFile:
     name_time: datetime
     """The time in the file name (computer clock, UTC)."""
     records: int
-    """Index records in the file; 0 for an empty segment."""
+    """Whole index records in the file; 0 for an empty segment."""
+    part_record_bytes: int = 0
+    """Bytes of a record that was not finished at the end of the index.  More
+    than 0 only in the last file of a recorder run that stopped in the middle of
+    a minute; that file also has samples with no index record (D-119)."""
+    first_radio_s: float | None = None
+    last_radio_s: float | None = None
+    """Radio time of the first and the last whole record (None when empty)."""
 
 
 @dataclass
 class ChannelBlock:
-    """The non-empty segments of one band and antenna between two empty segments."""
+    """
+    The non-empty segments of one band and antenna of one recorder run, between
+    two empty segments.  A recorder restart (the radio time goes back) also ends it.
+    """
 
     band: str
     antenna: str
@@ -170,15 +181,23 @@ def scan_files(cfg: SourceConfig) -> list[SegmentFile]:
             if m is None:
                 continue  # not a segment file of this source
             size = index_path.stat().st_size
-            if size % cfg.record_size:
-                raise SegmentError(f"{index_path}: size {size} is not a whole number of "
-                                   f"{cfg.record_size}-byte records.")
+            records = size // cfg.record_size
+            first_s = last_s = None
+            if records:
+                # Only the first and the last record: the scan must stay fast
+                # for thousands of files.
+                dtype = cfg.record_dtype()
+                dev = f"f{cfg.device_time_field}"
+                first_s = float(np.fromfile(index_path, dtype=dtype, count=1)[0][dev])
+                last_s = float(np.fromfile(index_path, dtype=dtype, count=1,
+                                           offset=(records - 1) * cfg.record_size)[0][dev])
             files.append(SegmentFile(
                 data_path=index_path.with_name(stem + cfg.data_suffix), index_path=index_path,
                 band=band, antenna=m["antenna"], center_freq_hz=float(m["freq_mhz"]) * 1e6,
                 samp_rate_hz=float(m["rate_msps"]) * 1e6,
                 name_time=datetime.strptime(m["date"] + m["time"], "%Y%m%d%H%M%S").replace(tzinfo=UTC),
-                records=size // cfg.record_size,
+                records=records, part_record_bytes=size % cfg.record_size,
+                first_radio_s=first_s, last_radio_s=last_s,
             ))
     return files
 
@@ -188,9 +207,15 @@ def find_blocks(cfg: SourceConfig, files: list[SegmentFile], dates: set[str] | N
     Group the segments into blocks.
 
     A channel block ends at an empty segment (the logger was not recording that
-    minute).  Channel blocks of different bands and antennas that overlap in
-    time form one block, so one temporary experiment holds all channels of the
-    same logging period.  `dates` (YYYYMMDD) keeps only blocks that start on them.
+    minute), and at a recorder restart: the radio time of a file starts before
+    the end of the file before it.  Why a restart ends the block: the radio
+    clock starts again, so the gap to the new run is not known in radio time
+    (D-119, decided by the user).
+
+    Channel blocks of different bands and antennas that start within
+    `group_window_s` of each other form one block (one temporary experiment
+    name for the channels of the same recorder start).  `dates` (YYYYMMDD) keeps
+    only blocks that start on them.
     """
     by_channel: dict[tuple[str, str], list[SegmentFile]] = {}
     for f in files:
@@ -202,16 +227,18 @@ def find_blocks(cfg: SourceConfig, files: list[SegmentFile], dates: set[str] | N
             if f.records == 0:
                 current = None
                 continue
-            if current is None:
+            restart = (current is not None and f.first_radio_s is not None
+                       and current.files[-1].last_radio_s is not None
+                       and f.first_radio_s < current.files[-1].last_radio_s)
+            if current is None or restart:
                 current = ChannelBlock(band, antenna)
                 channel_blocks.append(current)
             current.files.append(f)
 
     blocks: list[Block] = []
-    span = 60  # a segment covers about one minute after its name time
     for cb in sorted(channel_blocks, key=lambda c: c.start):
         last = blocks[-1] if blocks else None
-        if last and (cb.start - max(c.end for c in last.channels)).total_seconds() <= span:
+        if last and (cb.start - last.channels[0].start).total_seconds() <= cfg.group_window_s:
             last.channels.append(cb)
         else:
             blocks.append(Block(cfg.name, [cb]))
@@ -237,11 +264,18 @@ def plan_gaps(cfg: SourceConfig, block: ChannelBlock) -> tuple[list[tuple[Segmen
     plan: list = []
     gaps = []
     flagged = 0
+    dropped = []
     prev_time = None
     for f in block.files:
         expected = f.records * bytes_per_record
         actual = f.data_path.stat().st_size if f.data_path.exists() else -1
-        if actual != expected:
+        if f.part_record_bytes and actual >= expected:
+            # The end of a recorder run that stopped in the middle of a minute.
+            # The samples after the last whole record have no radio time, so
+            # the join drops them (D-119, decided by the user).
+            dropped.append({"file": f.data_path.name, "data_bytes": actual - expected,
+                            "index_bytes": f.part_record_bytes})
+        elif actual != expected:
             raise SegmentError(f"{f.data_path}: {actual} bytes, but its index has {f.records} records "
                                f"({expected} bytes).")
         rec = np.fromfile(f.index_path, dtype=dtype)
@@ -269,6 +303,7 @@ def plan_gaps(cfg: SourceConfig, block: ChannelBlock) -> tuple[list[tuple[Segmen
         "gaps": gaps,
         "gap_total_s": round(sum(g["gap_s"] for g in gaps), 6),
         "records_with_flag": flagged,
+        "dropped_at_run_end": dropped,
     }
     return plan, summary
 
@@ -312,14 +347,15 @@ def join_channel(cfg: SourceConfig, block: ChannelBlock, out_path: Path) -> dict
 
 
 def write_experiment(cfg: SourceConfig, block: Block, out_root: Path,
-                     only: tuple[str, str] | None = None) -> Path:
+                     only: str | None = None) -> Path:
     """
     Make `<out_root>/<experiment>/` with the joined files, metadata.yml and manifest.json.
 
-    `only=(band, antenna)` joins one channel; the batch joins one channel per task,
-    so only one channel of data is on disk at a time.
+    `only=<collect id>` joins one channel block; the batch joins one per task, so
+    only one channel of data is on disk at a time.  The collect id, not the band
+    and antenna, selects it: one block can hold two runs of the same channel.
     """
-    channels = [c for c in block.channels if only is None or (c.band, c.antenna) == only]
+    channels = [c for c in block.channels if only is None or c.collect_id == only]
     if not channels:
         raise SegmentError(f"block {block.experiment} has no channel {only}.")
     exp_dir = out_root / block.experiment
@@ -371,6 +407,9 @@ def main(argv: list[str] | None = None) -> int:
                 big = max((g["gap_s"] for g in s["gaps"]), default=0.0)
                 print(f"      gaps {len(s['gaps'])}, total {s['gap_total_s']:.3f} s, largest {big:.3f} s, "
                       f"records with flag != 0: {s['records_with_flag']}")
+                for d in s["dropped_at_run_end"]:
+                    print(f"      run end {d['file']}: dropped {d['data_bytes']} bytes of samples "
+                          f"with no index record")
     print(f"{len(blocks)} block(s).")
     return 0
 

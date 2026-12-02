@@ -34,7 +34,7 @@ SOURCE_TEMPLATE = {
     "record_duration_s": 0.001, "device_time_field": 1, "host_time_field": 2, "flag_field": 3,
     "sample_format": {"bit_depth": 8, "is_complex": True, "is_integer": True, "is_signed": True,
                       "is_i_lsb": True},
-    "gap_tolerance_s": 1.0e-6, "tmp_subdir": "tmp_join",
+    "gap_tolerance_s": 1.0e-6, "group_window_s": 60, "tmp_subdir": "tmp_join",
 }
 
 
@@ -50,15 +50,17 @@ def write_source(tmp_path: Path) -> Path:
 
 
 def segment(tmp_path: Path, band: str, antenna: str, hhmmss: str, radio_times: list[float],
-            *, fill: int = 1, flag: int = 0, extra_bytes: int = 0) -> None:
+            *, fill: int = 1, flag: int = 0, extra_bytes: int = 0, part: int = 0) -> None:
     """
     Write one segment.  `radio_times` gives the radio time of each record; an
-    empty list makes an empty segment (a minute with no recording).
+    empty list makes an empty segment (a minute with no recording).  `part`
+    adds the first bytes of a record that was not finished (a recorder stop).
     """
     stem = f"GPS{band}_1575.42_{RATE_MSPS}_{antenna}_20261118_{hhmmss}_000001_USRP1_GPS{band}"
     folder = tmp_path / "data" / band.lower()
     with open(folder / f"{stem}.usrp", "wb") as f:
         f.writelines(RECORD.pack(i, t, 1.8e9 + t, flag) for i, t in enumerate(radio_times))
+        f.write(RECORD.pack(len(radio_times), 0.0, 0.0, 0)[:part])
     data = np.full(len(radio_times) * SAMPLES_PER_RECORD * 2 + extra_bytes, fill, dtype=np.int8)
     data.tofile(folder / f"{stem}.sc8")
 
@@ -108,7 +110,7 @@ def test_date_filter(source):
 
 def test_gap_is_filled_with_zero_samples(source, tmp_path):
     block = sj.find_blocks(source, sj.scan_files(source))[0]
-    exp = sj.write_experiment(source, block, tmp_path / "out", only=("L1", "A1"))
+    exp = sj.write_experiment(source, block, tmp_path / "out", only="20261118_160000_l1_a1")
     data = np.fromfile(exp / "20261118_160000_l1_a1.sc8", dtype=np.int8)
     per_ms = SAMPLES_PER_RECORD * 2
     # 5 records of 1, then a 5 ms gap of zeros, then 3 records of 2.
@@ -135,12 +137,51 @@ def test_size_mismatch_stops_the_join(tmp_path):
         sj.plan_gaps(cfg, block.channels[0])
 
 
-def test_radio_time_going_back_stops_the_join(tmp_path):
+def test_recorder_restart_starts_a_new_channel_block(tmp_path):
+    """The radio time goes back with no empty file between: a new run, a new block."""
     cfg = sj.load_source("test", write_source(tmp_path))
     segment(tmp_path, "L1", "A1", "160000", ms(10.0, 3))
-    segment(tmp_path, "L1", "A1", "160100", ms(5.0, 3))
+    segment(tmp_path, "L1", "A1", "160030", ms(5.0, 3))
+    blocks = sj.find_blocks(cfg, sj.scan_files(cfg))
+    # Both runs start within group_window_s: one experiment, two channel blocks.
+    ids = [c.collect_id for b in blocks for c in b.channels]
+    assert ids == ["20261118_160000_l1_a1", "20261118_160030_l1_a1"]
+    exp = sj.write_experiment(cfg, blocks[0], tmp_path / "out", only="20261118_160030_l1_a1")
+    assert sorted(p.name for p in exp.glob("*.sc8")) == ["20261118_160030_l1_a1.sc8"]
+
+
+def test_radio_time_going_back_inside_a_file_stops_the_join(tmp_path):
+    cfg = sj.load_source("test", write_source(tmp_path))
+    segment(tmp_path, "L1", "A1", "160000", [10.0, 10.001, 5.0])
     block = sj.find_blocks(cfg, sj.scan_files(cfg))[0]
     with pytest.raises(sj.SegmentError, match="goes back"):
+        sj.plan_gaps(cfg, block.channels[0])
+
+
+@pytest.mark.parametrize("part", [4, 12, 20])
+def test_run_end_drops_the_part_record_and_the_samples_with_no_record(tmp_path, part):
+    """As in RRF2: the last file of a stopped run has a part record and extra samples."""
+    cfg = sj.load_source("test", write_source(tmp_path))
+    segment(tmp_path, "L1", "A1", "160000", ms(10.0, 4), fill=1)
+    segment(tmp_path, "L1", "A1", "160100", ms(10.004, 3), fill=2, part=part, extra_bytes=21)
+    files = sj.scan_files(cfg)
+    assert sorted(f.part_record_bytes for f in files) == [0, part]
+    block = sj.find_blocks(cfg, files)[0]
+    exp = sj.write_experiment(cfg, block, tmp_path / "out", only=block.channels[0].collect_id)
+    data = np.fromfile(exp / f"{block.channels[0].collect_id}.sc8", dtype=np.int8)
+    per_ms = SAMPLES_PER_RECORD * 2
+    np.testing.assert_array_equal(data, np.concatenate([np.full(4 * per_ms, 1), np.full(3 * per_ms, 2)]))
+    manifest = json.loads((exp / "manifest.json").read_text(encoding="utf-8"))[0]
+    assert manifest["dropped_at_run_end"][0]["data_bytes"] == 21
+    assert manifest["dropped_at_run_end"][0]["index_bytes"] == part
+    assert manifest["gaps"] == []
+
+
+def test_short_data_file_at_a_run_end_still_stops_the_join(tmp_path):
+    cfg = sj.load_source("test", write_source(tmp_path))
+    segment(tmp_path, "L1", "A1", "160000", ms(10.0, 4), part=4, extra_bytes=-3)
+    block = sj.find_blocks(cfg, sj.scan_files(cfg))[0]
+    with pytest.raises(sj.SegmentError, match="bytes"):
         sj.plan_gaps(cfg, block.channels[0])
 
 
@@ -148,7 +189,7 @@ def test_metadata_is_readable_by_the_catalog(source, tmp_path):
     from utils import catalog
 
     block = sj.find_blocks(source, sj.scan_files(source))[0]
-    sj.write_experiment(source, block, tmp_path / "out", only=("L2", "A1"))
+    sj.write_experiment(source, block, tmp_path / "out", only="20261118_160000_l2_a1")
     channels = catalog.list_channels(tmp_path / "out")
     assert len(channels) == 1
     assert channels[0].experiment_index == 0 and channels[0].channel_index == 0

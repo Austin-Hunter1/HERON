@@ -113,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         print(f"Join {args.collect_id}: {len(channel.files)} segment(s), {need_gb:.1f} GB -> {tmp_root}",
               flush=True)
-        exp_dir = sj.write_experiment(cfg, block, tmp_root, only=(channel.band, channel.antenna))
+        exp_dir = sj.write_experiment(cfg, block, tmp_root, only=channel.collect_id)
         print((exp_dir / "manifest.json").read_text(encoding="utf-8"), flush=True)
         cmd = [sys.executable, "-m", "pipeline_gui", "--collects", str(tmp_root),
                "--experiment", "0", "--channel", "0", "--notebooks", args.notebooks]
