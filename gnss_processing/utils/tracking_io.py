@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 import subprocess
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import h5py
@@ -483,6 +483,13 @@ def require_tracking_run(
     Written for notebook 02, where the alternative to checking is a traceback deep
     inside a pseudorange calculation an hour later.  Each check names the setting in
     notebook 01 that fixes it.
+
+    A channel shorter than `minimum_duration_ms` cannot decode the navigation
+    message, so it is left out of the returned run and named on stdout.  One short
+    channel (a satellite that set, or a lock lost and not regained) must not cost
+    the fix of all the others: on RRF2 one GalE1 channel of 1.7 s stopped the whole
+    notebook (D-126).  The run fails only when no channel is long enough.  The
+    `minimum_signals` check counts the channels that are kept.
     """
     run = load_tracking_results(path)
 
@@ -498,17 +505,25 @@ def require_tracking_run(
             f"configured for {signal_type_id}. Re-run notebook 01 with "
             f"SIGNAL_ID set to {signal_type_id}."
         )
+    short = {sid: r.duration_ms for sid, r in run.results.items()
+             if r.duration_ms < minimum_duration_ms}
+    if short and len(short) == len(run):
+        raise ValueError(
+            f"{path} holds only {run.shortest_duration_ms / 1000:.1f} s of tracking on "
+            f"its shortest channel, and no channel has the "
+            f"{minimum_duration_ms / 1000:.1f} s needed to decode the navigation "
+            "message. Re-run notebook 01 with a larger TRACK_DURATION_MS."
+        )
+    if short:
+        listed = ", ".join(f"{sid} ({ms / 1000:.1f} s)" for sid, ms in sorted(short.items()))
+        print(f"Left out, shorter than the {minimum_duration_ms / 1000:.1f} s needed to "
+              f"decode the navigation message: {listed}")
+        run = replace(
+            run, results={sid: r for sid, r in run.results.items() if sid not in short})
     if len(run) < minimum_signals:
         raise ValueError(
             f"{path} holds only {len(run)} tracked signal(s) but {minimum_signals} "
             "are needed for a position fix. Acquisition found too few satellites -- "
             "try a longer acquisition dwell, or a different point in the collect."
-        )
-    if run.shortest_duration_ms < minimum_duration_ms:
-        raise ValueError(
-            f"{path} holds only {run.shortest_duration_ms / 1000:.1f} s of tracking on "
-            f"its shortest channel, and {minimum_duration_ms / 1000:.1f} s are needed "
-            "to decode the navigation message. Re-run notebook 01 with a larger "
-            "TRACK_DURATION_MS."
         )
     return run

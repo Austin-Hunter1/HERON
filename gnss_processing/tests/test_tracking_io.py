@@ -289,6 +289,23 @@ def test_require_rejects_too_short_a_run(saved):
         tracking_io.require_tracking_run(path, minimum_duration_ms=60_000.0)
 
 
+def test_require_leaves_out_a_short_channel_and_names_it(saved, capsys):
+    """One short channel must not cost the fix of the others (D-126): G19 (290 ms)
+    goes, G01 (390 ms) stays, and the printout names G19."""
+    path, _ = saved
+    run = tracking_io.require_tracking_run(path, minimum_duration_ms=300.0)
+    assert run.signal_ids == ["G01"]
+    out = capsys.readouterr().out
+    assert "Left out" in out and "G19 (0.3 s)" in out and "G01" not in out
+
+
+def test_require_counts_only_the_kept_channels(saved):
+    """`minimum_signals` applies after the short channels are left out."""
+    path, _ = saved
+    with pytest.raises(ValueError, match="position fix"):
+        tracking_io.require_tracking_run(path, minimum_duration_ms=300.0, minimum_signals=2)
+
+
 # ---------------------------------------------------------------------------
 # A loaded result behaves like a tracked one
 # ---------------------------------------------------------------------------
