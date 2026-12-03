@@ -62,6 +62,7 @@ class SourceConfig:
     gap_tolerance_s: float
     group_window_s: float
     tmp_subdir: str
+    drop_flagged_records: bool
 
     @property
     def record_size(self) -> int:
@@ -96,9 +97,13 @@ def load_source(name: str, config_path: Path = DEFAULT_CONFIG) -> SourceConfig:
             host_time_field=int(s["host_time_field"]), flag_field=int(s["flag_field"]),
             sample_format=dict(s["sample_format"]), gap_tolerance_s=float(s["gap_tolerance_s"]),
             group_window_s=float(s["group_window_s"]), tmp_subdir=str(s["tmp_subdir"]),
+            drop_flagged_records=s["drop_flagged_records"],
         )
     except KeyError as exc:
         raise SegmentError(f"source '{name}' in {config_path} has no key {exc}.") from exc
+    if not isinstance(cfg.drop_flagged_records, bool):
+        raise SegmentError(f"source '{name}': drop_flagged_records must be true or false, "
+                           f"got {cfg.drop_flagged_records!r}.")
     for group in ("freq_mhz", "rate_msps", "antenna", "date", "time"):
         if group not in cfg.name_pattern.groupindex:
             raise SegmentError(f"source '{name}': name_pattern needs the named group '{group}'.")
@@ -256,6 +261,14 @@ def plan_gaps(cfg: SourceConfig, block: ChannelBlock) -> tuple[list[tuple[Segmen
     The plan lists `(file, first record, record count)` pieces with
     `zeros_before` gaps between them, encoded as `(None, zero_samples, 0)`
     items.  It checks that each data file holds exactly its records.
+
+    Records with a non-zero flag (most likely the UHD rx error code; 8 is an
+    overflow) are not written when `drop_flagged_records` is true.  At an RRF2
+    overflow, the flagged records have wrong radio times (steps of 1.19, 0.41
+    and 0.41 ms), and the next good record comes 22 to 68 ms later, exactly on
+    a new time grid.  So the join drops the flagged records and fills zeros
+    from the end of the last good record to the next good record.  Each good
+    sample stays at its true radio time (D-119, decided by the user 2026-12-02).
     """
     dtype = cfg.record_dtype()
     dev, flag = f"f{cfg.device_time_field}", f"f{cfg.flag_field}"
@@ -265,6 +278,7 @@ def plan_gaps(cfg: SourceConfig, block: ChannelBlock) -> tuple[list[tuple[Segmen
     gaps = []
     flagged = 0
     dropped = []
+    dropped_flagged = []
     prev_time = None
     for f in block.files:
         expected = f.records * bytes_per_record
@@ -280,13 +294,28 @@ def plan_gaps(cfg: SourceConfig, block: ChannelBlock) -> tuple[list[tuple[Segmen
                                f"({expected} bytes).")
         rec = np.fromfile(f.index_path, dtype=dtype)
         times = rec[dev].astype(np.float64)
-        flagged += int(np.count_nonzero(rec[flag]))
-        # Where the radio time steps by more than one record inside the file.
-        steps = np.diff(times) - cfg.record_duration_s
-        breaks = np.flatnonzero(np.abs(steps) > cfg.gap_tolerance_s) + 1
-        starts = np.concatenate([[0], breaks])
-        ends = np.concatenate([breaks, [len(times)]])
-        for a, b in zip(starts, ends):
+        is_flagged = rec[flag] != 0
+        flagged += int(np.count_nonzero(is_flagged))
+        if cfg.drop_flagged_records:
+            keep = np.flatnonzero(~is_flagged)
+            # One manifest line for each run of flagged records that is dropped.
+            bad = np.flatnonzero(is_flagged)
+            if len(bad):
+                cuts = np.flatnonzero(np.diff(bad) != 1) + 1
+                for run in np.split(bad, cuts):
+                    dropped_flagged.append({"file": f.data_path.name, "record": int(run[0]),
+                                            "records": int(len(run))})
+        else:
+            keep = np.arange(len(times))
+        if len(keep) == 0:
+            continue
+        # Pieces: runs of kept records that are next to each other in the file
+        # and step by one record in radio time.
+        kept_times = times[keep]
+        steps = np.diff(kept_times) - cfg.record_duration_s
+        breaks = np.flatnonzero((np.diff(keep) != 1) | (np.abs(steps) > cfg.gap_tolerance_s)) + 1
+        for run in np.split(np.arange(len(keep)), breaks):
+            a, last = int(keep[run[0]]), int(keep[run[-1]])
             if prev_time is not None:
                 missing_s = times[a] - prev_time - cfg.record_duration_s
                 if abs(missing_s) > cfg.gap_tolerance_s:
@@ -295,15 +324,18 @@ def plan_gaps(cfg: SourceConfig, block: ChannelBlock) -> tuple[list[tuple[Segmen
                         raise SegmentError(f"{f.index_path}: radio time goes back {-missing_s:.6f} s at "
                                            f"record {a}; the join cannot place these samples.")
                     plan.append((None, zeros, 0))
-                    gaps.append({"at_file": f.data_path.name, "record": int(a), "gap_s": round(missing_s, 6)})
-            plan.append((f, int(a), int(b - a)))
-            prev_time = times[b - 1]
+                    gaps.append({"at_file": f.data_path.name, "record": a, "gap_s": round(missing_s, 6)})
+            plan.append((f, a, last + 1 - a))
+            prev_time = times[last]
+    if not any(item[0] is not None for item in plan):
+        raise SegmentError(f"channel block {block.collect_id} has no record to write.")
     summary = {
         "samples_per_record": samples_per_record,
         "gaps": gaps,
         "gap_total_s": round(sum(g["gap_s"] for g in gaps), 6),
         "records_with_flag": flagged,
         "dropped_at_run_end": dropped,
+        "dropped_flagged": dropped_flagged,
     }
     return plan, summary
 
@@ -406,7 +438,11 @@ def main(argv: list[str] | None = None) -> int:
                 _plan, s = plan_gaps(cfg, c)
                 big = max((g["gap_s"] for g in s["gaps"]), default=0.0)
                 print(f"      gaps {len(s['gaps'])}, total {s['gap_total_s']:.3f} s, largest {big:.3f} s, "
-                      f"records with flag != 0: {s['records_with_flag']}")
+                      f"records with flag != 0: {s['records_with_flag']}"
+                      + (" (dropped)" if cfg.drop_flagged_records and s["records_with_flag"] else ""))
+                for d in s["dropped_flagged"]:
+                    print(f"      flagged {d['file']}: dropped {d['records']} record(s) from record "
+                          f"{d['record']}")
                 for d in s["dropped_at_run_end"]:
                     print(f"      run end {d['file']}: dropped {d['data_bytes']} bytes of samples "
                           f"with no index record")

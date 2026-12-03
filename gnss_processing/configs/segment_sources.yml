@@ -13,8 +13,8 @@
 #   A logging block is a run of non-empty files; an empty file ends it.
 # - Each .usrp file has one 21-byte record for each 1 ms of samples:
 #   uint32 record number, float64 radio (UHD) time [s], float64 computer (Unix,
-#   UTC) time [s], uint8 flag.  The meaning of the flag is not known; the join
-#   counts the records where it is not 0 and writes the count to the manifest.
+#   UTC) time [s], uint8 flag.  The flag is most likely the UHD rx error code
+#   (8 = overflow; to confirm with the data owner).  See drop_flagged_records.
 # - When the recorder stops in the middle of a minute, the last file of the run
 #   ends with a part index record (4 to 20 bytes) and up to about 0.3 s of
 #   samples with no index record.  The join drops them.  The next run starts
@@ -57,3 +57,9 @@ sources:
     group_window_s: 60
     # Temporary joined files go to <OUTPUTS_PATH>/<tmp_subdir>/.
     tmp_subdir: tmp_join
+    # true: the join does not write records whose flag is not 0, and fills
+    # zeros up to the next good record (D-119).  The flag is most likely the
+    # UHD rx error code (8 = overflow); not yet confirmed by the data owner.
+    # At each RRF2 overflow (19 November), 3 records have flag 8 and wrong
+    # radio times, then the time jumps 22 to 68 ms.
+    drop_flagged_records: true

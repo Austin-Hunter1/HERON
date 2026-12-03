@@ -35,31 +35,34 @@ SOURCE_TEMPLATE = {
     "sample_format": {"bit_depth": 8, "is_complex": True, "is_integer": True, "is_signed": True,
                       "is_i_lsb": True},
     "gap_tolerance_s": 1.0e-6, "group_window_s": 60, "tmp_subdir": "tmp_join",
+    "drop_flagged_records": True,
 }
 
 
-def write_source(tmp_path: Path) -> Path:
+def write_source(tmp_path: Path, **overrides) -> Path:
     """Write a segment_sources.yml whose source 'test' has its root in tmp_path."""
     root = tmp_path / "data"
     for folder in ("l1", "l2"):
         (root / folder).mkdir(parents=True, exist_ok=True)
     path = tmp_path / "segment_sources.yml"
-    path.write_text(yaml.safe_dump({"sources": {"test": {"root": str(root), **SOURCE_TEMPLATE}}}),
+    path.write_text(yaml.safe_dump({"sources": {"test": {"root": str(root), **SOURCE_TEMPLATE, **overrides}}}),
                     encoding="utf-8")
     return path
 
 
 def segment(tmp_path: Path, band: str, antenna: str, hhmmss: str, radio_times: list[float],
-            *, fill: int = 1, flag: int = 0, extra_bytes: int = 0, part: int = 0) -> None:
+            *, fill: int = 1, flag: int | list[int] = 0, extra_bytes: int = 0, part: int = 0) -> None:
     """
     Write one segment.  `radio_times` gives the radio time of each record; an
     empty list makes an empty segment (a minute with no recording).  `part`
     adds the first bytes of a record that was not finished (a recorder stop).
+    `flag` is one flag for all records, or one flag for each record.
     """
+    flags = flag if isinstance(flag, list) else [flag] * len(radio_times)
     stem = f"GPS{band}_1575.42_{RATE_MSPS}_{antenna}_20261118_{hhmmss}_000001_USRP1_GPS{band}"
     folder = tmp_path / "data" / band.lower()
     with open(folder / f"{stem}.usrp", "wb") as f:
-        f.writelines(RECORD.pack(i, t, 1.8e9 + t, flag) for i, t in enumerate(radio_times))
+        f.writelines(RECORD.pack(i, t, 1.8e9 + t, fl) for i, (t, fl) in enumerate(zip(radio_times, flags, strict=True)))
         f.write(RECORD.pack(len(radio_times), 0.0, 0.0, 0)[:part])
     data = np.full(len(radio_times) * SAMPLES_PER_RECORD * 2 + extra_bytes, fill, dtype=np.int8)
     data.tofile(folder / f"{stem}.sc8")
@@ -78,7 +81,7 @@ def source(tmp_path):
     segment(tmp_path, "L1", "A1", "160100", ms(100.010, 3), fill=2)   # 5 ms gap before it
     segment(tmp_path, "L1", "A1", "160200", [])                        # end of block
     segment(tmp_path, "L1", "A1", "160300", ms(300.0, 4), fill=3)
-    segment(tmp_path, "L2", "A1", "160000", ms(100.0, 6), fill=4, flag=1)
+    segment(tmp_path, "L2", "A1", "160000", ms(100.0, 6), fill=4)
     return sj.load_source("test", path)
 
 
@@ -122,11 +125,49 @@ def test_gap_is_filled_with_zero_samples(source, tmp_path):
     assert joined_bytes(source, block.channels[0]) == data.size
 
 
-def test_flag_records_are_counted(source):
-    block = sj.find_blocks(source, sj.scan_files(source))[0]
-    l2 = next(c for c in block.channels if c.band == "L2")
-    _plan, summary = sj.plan_gaps(source, l2)
-    assert summary["records_with_flag"] == 6 and summary["gaps"] == []
+def overflow_block(tmp_path, **overrides):
+    """
+    One channel with the RRF2 overflow pattern (19 November): 4 good records,
+    3 records with flag 8 and wrong times (steps 1.19, 0.41, 0.41 ms), then the
+    time jumps and steps by 1 ms on a new grid.  Each record has its own fill
+    value, so the test can see which records were written.
+    """
+    cfg = sj.load_source("test", write_source(tmp_path, **overrides))
+    times = ms(10.0, 4) + [10.00419, 10.0046, 10.00501] + ms(10.070, 3)
+    flags = [0] * 4 + [8] * 3 + [0] * 3
+    stem = "GPSL1_1575.42_0.004_A1_20261118_160000_000001_USRP1_GPSL1"
+    folder = tmp_path / "data" / "l1"
+    with open(folder / f"{stem}.usrp", "wb") as f:
+        f.writelines(RECORD.pack(i, t, 1.8e9 + t, fl) for i, (t, fl) in enumerate(zip(times, flags, strict=True)))
+    np.repeat(np.arange(1, 11, dtype=np.int8), SAMPLES_PER_RECORD * 2).tofile(folder / f"{stem}.sc8")
+    return cfg, sj.find_blocks(cfg, sj.scan_files(cfg))[0]
+
+
+def test_overflow_records_are_dropped_and_the_gap_is_filled(tmp_path):
+    cfg, block = overflow_block(tmp_path)
+    _plan, summary = sj.plan_gaps(cfg, block.channels[0])
+    assert summary["records_with_flag"] == 3
+    assert summary["dropped_flagged"] == [{"file": block.channels[0].files[0].data_path.name,
+                                           "record": 4, "records": 3}]
+    # The last good record starts at 10.003 s and ends at 10.004 s; the next is at 10.070 s.
+    assert [g["gap_s"] for g in summary["gaps"]] == [pytest.approx(0.066)]
+    exp = sj.write_experiment(cfg, block, tmp_path / "out")
+    data = np.fromfile(exp / f"{block.channels[0].collect_id}.sc8", dtype=np.int8)
+    per_ms = SAMPLES_PER_RECORD * 2
+    expected = np.concatenate([np.repeat(np.arange(1, 5), per_ms), np.zeros(66 * per_ms),
+                               np.repeat(np.arange(8, 11), per_ms)]).astype(np.int8)
+    np.testing.assert_array_equal(data, expected)
+
+
+def test_flagged_records_stop_the_join_when_dropping_is_off(tmp_path):
+    cfg, block = overflow_block(tmp_path, drop_flagged_records=False)
+    with pytest.raises(sj.SegmentError, match="goes back"):
+        sj.plan_gaps(cfg, block.channels[0])
+
+
+def test_drop_flagged_records_must_be_a_bool(tmp_path):
+    with pytest.raises(sj.SegmentError, match="drop_flagged_records"):
+        sj.load_source("test", write_source(tmp_path, drop_flagged_records="yes"))
 
 
 def test_size_mismatch_stops_the_join(tmp_path):

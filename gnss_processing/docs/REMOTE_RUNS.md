@@ -187,6 +187,10 @@ also writes a file when it does not record: that file is empty. A job of kind
   `<OUTPUTS_PATH>/tmp_join/<collect id>/`. Where the radio time in the `.usrp`
   index jumps, the join writes zero samples for the missing time. So each sample
   stays at its true time.
+- At a USRP overflow, the index records have a flag that is not 0 (most likely
+  the UHD error code; 8 = overflow) and wrong radio times. The join drops these
+  records and fills zeros up to the next good record. The `gaps` command lists
+  each dropped run.
 - The task runs notebooks 00, 01 and 02 on the joined file. Then it deletes the
   joined file, also when a notebook fails or the batch stops. The runner deletes
   it again as a backup. Only one joined file is on the disk at a time.
