@@ -23,7 +23,7 @@ import gnss_tools.signals.gps_l1ca as gps_l1ca
 import gnss_tools.signals.gps_l2c as gps_l2c
 import gnss_tools.signals.gps_l5 as gps_l5
 
-from utils import bds_b1c, bds_b2a, gal_e5a, gps_l1c
+from utils import bds_b1c, bds_b2a, gal_e1, gal_e5a, gps_l1c
 
 
 @dataclass(frozen=True)
@@ -552,4 +552,73 @@ def generate_e5a_samples(
     in_phase = code_d[chip_index % len(code_d)] * overlay_d * data
     quadrature = code_p[chip_index % len(code_p)] * overlay_p
     samples = (in_phase + 1j * quadrature) * np.exp(2j * np.pi * doppler_hz * t)
+    return _add_noise(samples.astype(np.complex64), noise_sigma, rng)
+
+
+def get_e1_codes(prn: int) -> tuple[np.ndarray, np.ndarray]:
+    """+/-1 int8 (E1-B, E1-C) primary codes as the ICD gives them, 4092 chips each."""
+    return gal_e1.generate_data_code(prn), gal_e1.generate_pilot_code(prn)
+
+
+def generate_e1_samples(
+    *,
+    prn: int,
+    start_sec: float,
+    duration_sec: float,
+    samp_rate: float,
+    doppler_hz: float,
+    code_phase_ms: float,
+    noise_sigma: float = 0.0,
+    nav_bits: bool | np.ndarray = True,
+    overlay: bool = True,
+    include_boc61: bool = False,
+    rng: np.random.Generator | None = None,
+) -> np.ndarray:
+    """
+    Baseband Galileo E1, written straight from the ICD (Issue 2.2, Eq. 12):
+
+        s(t) = (1/sqrt 2) [ e_B (alpha sc_a + beta sc_b) - e_C (alpha sc_a - beta sc_b) ]
+
+    with sc_X = sgn(sin(2 pi R_X t)), sc_a BOC(1,1) and sc_b BOC(6,1).  e_B is the E1-B code
+    times the I/NAV symbol (one 4 ms primary period each); e_C is the E1-C code times CS25
+    (one chip per primary period).  Both lie on the real axis: same carrier phase.
+
+    The codes are the plain ICD codes and the subcarriers are built here from the chip
+    position, not from `signal_interfaces` or `code_components`, so that the fixture and the
+    receiver are two separate statements of the ICD.  In particular the composite minus
+    sign on E1-C is written here as the ICD writes it.
+
+    `include_boc61=False` leaves out the beta terms (what a narrow front end passes).  With
+    them the sample rate must be above about 14 Msps.
+    """
+    code_b, code_c = get_e1_codes(prn)
+    cs25 = gal_e1.pilot_secondary_code()
+
+    n = int(round(samp_rate * duration_sec))
+    t = start_sec + np.arange(n) / samp_rate
+
+    code_rate = gal_e1.CODE_RATE_CHIPS_PER_SEC * (1.0 + doppler_hz / gal_e1.CARRIER_FREQ_HZ)
+    chips = code_phase_ms * 1e-3 * gal_e1.CODE_RATE_CHIPS_PER_SEC + t * code_rate
+    chip_index = np.floor(chips).astype(np.int64)
+    within_chip = chips - chip_index
+    period_index = chip_index // gal_e1.PRIMARY_CODE_LENGTH
+    chip_of_period = chip_index % gal_e1.PRIMARY_CODE_LENGTH
+
+    def subcarrier(sub_chips_per_chip):
+        """sgn(sin(2 pi R t)) over the chip, stated as its half-cycle index."""
+        return np.where((within_chip * sub_chips_per_chip).astype(np.int64) % 2 == 1, -1.0, 1.0)
+
+    data = (
+        _nav_bits(period_index, 1, _symbol_sequence(nav_bits)) if nav_bits is not False else 1.0
+    )
+    overlay_sign = cs25[period_index % len(cs25)] if overlay else 1.0
+
+    e_b = code_b[chip_of_period] * data
+    e_c = code_c[chip_of_period] * overlay_sign
+    alpha = np.sqrt(10.0 / 11.0)
+    beta = np.sqrt(1.0 / 11.0) if include_boc61 else 0.0
+    sc_a, sc_b = subcarrier(2), subcarrier(12)
+    composite = (e_b * (alpha * sc_a + beta * sc_b) - e_c * (alpha * sc_a - beta * sc_b)) / np.sqrt(2.0)
+
+    samples = composite * np.exp(2j * np.pi * doppler_hz * t)
     return _add_noise(samples.astype(np.complex64), noise_sigma, rng)

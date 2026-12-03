@@ -57,6 +57,7 @@ DATA_COMPONENT: dict[str, int] = {
     "BDS_B2A": 0,  # B2aD
     "BDS_B1C": 0,  # B1CD
     "GAL_E5A": 0,  # E5aI
+    "GAL_E1": 0,  # E1B
 }
 
 SYMBOL_PERIOD_MS: dict[str, int] = {
@@ -67,6 +68,7 @@ SYMBOL_PERIOD_MS: dict[str, int] = {
     "BDS_B2A": 5,
     "BDS_B1C": 10,
     "GAL_E5A": 20,
+    "GAL_E1": 4,
 }
 
 # Whether the signal's symbol boundary is established by an overlay code.  L1 C/A
@@ -84,6 +86,9 @@ NEEDS_BIT_SYNC: dict[str, bool] = {
     "BDS_B1C": False,
     # The 20 ms symbol is one pass of CS20_1, and the pilot overlay (100 ms) is 5 symbols.
     "GAL_E5A": False,
+    # The 4 ms symbol is one primary period, and one CS25 chip is one primary period too,
+    # so the code phase gives the boundary.
+    "GAL_E1": False,
 }
 
 # Whether the channel had a tiered (overlay) code to synchronise, and therefore
@@ -109,6 +114,7 @@ HAS_OVERLAY: dict[str, bool] = {
     "BDS_B2A": True,     # 100-chip pilot overlay and the 5-chip data overlay
     "BDS_B1C": True,     # 1800-chip pilot overlay
     "GAL_E5A": True,     # CS20 on the data and a 100-chip pilot overlay
+    "GAL_E1": True,      # CS25 on the pilot (100 ms); E1-B has none
 }
 
 # Whether the data component sits 90 degrees from the carrier loop's reference.
@@ -137,6 +143,9 @@ DATA_IN_QUADRATURE: dict[str, bool] = {
     "BDS_B1C": True,
     # Like L5 and B2a: the carrier loop runs on the pilot (Q); the data (I) is 90 degrees away.
     "GAL_E5A": True,
+    # Like L1C (ICD Eq. 12): E1-B and E1-C are on the same carrier phase, and the carrier
+    # runs on E1-C.  The E1-C replica carries the ICD minus sign, so E1-B is on the real axis.
+    "GAL_E1": False,
 }
 
 
