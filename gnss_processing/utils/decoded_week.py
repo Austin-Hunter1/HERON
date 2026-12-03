@@ -17,6 +17,7 @@ Where each message keeps its week, and how it maps to the GPS week:
     CNAV      type 10, 13 bits        GPS week
     CNAV-2    subframe 2, 13 bits     GPS week (the decoded ephemeris)
     F/NAV     page 1                  GST week; the decoder adds 1024 already
+    I/NAV     word 5 / ephemeris      GST week; the decoder adds 1024 already
     B-CNAV2   type 10                 BDT week; + 1356 (BDT week 0 is GPS week 1356)
     B-CNAV1   subframe 2              BDT week; + 1356
 
@@ -42,7 +43,7 @@ BDT_WEEK_0_IN_GPS_WEEKS = (time_systems.BDT_EPOCH - time_systems.GPS_EPOCH).days
 BEIDOU_FORMATS = ("B-CNAV2", "B-CNAV1")
 """The formats whose ephemeris carries a BDT week."""
 
-GPS_WEEK_EPHEMERIS_FORMATS = ("CNAV-2", "F/NAV")
+GPS_WEEK_EPHEMERIS_FORMATS = ("CNAV-2", "F/NAV", "I/NAV")
 """The formats whose decoded ephemeris already carries the GPS week."""
 
 

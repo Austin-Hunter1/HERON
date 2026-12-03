@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from . import broadcast_ephemeris, observables
 import numpy as np
 
-from .nav import bcnav1, bcnav2, cnav, cnav2, fnav, lnav
+from .nav import bcnav1, bcnav2, cnav, cnav2, fnav, inav, lnav
 from .nav import symbols as nav_symbols
 from .nav.ephemeris import BdsEphemeris, Ephemeris
 
@@ -29,6 +29,7 @@ GPS_L1CA_SIGNAL_TYPE_ID = "GPS_L1CA"
 GPS_L5_SIGNAL_TYPE_ID = "GPS_L5"
 L1C_SIGNAL_TYPE_ID = "GPS_L1C"
 E5A_SIGNAL_TYPE_ID = "GAL_E5A"
+E1_SIGNAL_TYPE_ID = "GAL_E1"
 
 
 @dataclass
@@ -232,14 +233,55 @@ def decode_fnav_channel(outputs, sat_id: str) -> DecodedChannel:
     return decode_fnav_stream(stream, sat_id)
 
 
+def decode_inav_stream(stream, sat_id: str) -> DecodedChannel:
+    """
+    Pages, ephemeris and time anchor for one E1-B stream (250 sps, one symbol per 4 ms).
+
+    The ephemeris needs words 1, 2, 3 and 4 with one IOD_nav.  Each nominal I/NAV subframe
+    (30 s, 15 pages of 2 s) carries every word type 1 to 5 once, so the first complete set
+    can take up to one subframe plus one page after the first page sync.  The anchor is the
+    first page that carries the whole GST, WN and TOW (word 0 or 5; word 6 has no WN), and
+    the earliest one gives the longest span of pseudoranges.  Word 5 is part of every
+    ephemeris, so a channel with an ephemeris always has an anchor.
+    """
+    result = inav.decode(stream.soft)
+    if not result.synced:
+        return DecodedChannel(
+            stream, result, failure=f"{sat_id} ({len(stream):,} symbols, no page survived the CRC)"
+        )
+    ephemeris = inav.assemble_ephemeris(result, sat_id)
+    if ephemeris is None:
+        return DecodedChannel(
+            stream, result,
+            failure=f"{sat_id} ({len(result.pages)} pages, but no set of words 1-4 with one IOD_nav yet)",
+        )
+    page = next(p for p in result.gst_pages() if "wn" in p.fields)
+    anchor = observables.anchor_from_inav(stream, page, sat_id)
+    return DecodedChannel(
+        stream, result, ephemeris,
+        anchor=anchor,
+        anchor_uptime_ms=float(stream.uptime_ms[observables.inav_anchor_symbol_index(page)]),
+    )
+
+
+def decode_inav_channel(outputs, sat_id: str) -> DecodedChannel:
+    """`decode_inav_stream` for the symbols of one tracked E1 channel (E1-B data)."""
+    stream = nav_symbols.extract(outputs, E1_SIGNAL_TYPE_ID)
+    if not len(stream):
+        return DecodedChannel(stream, failure=f"{sat_id} (never reached the state that makes epochs symbols)")
+    return decode_inav_stream(stream, sat_id)
+
+
 def decode_beidou_channel(outputs, sat_id: str, signal_type_id: str) -> DecodedChannel:
-    """`decode_bcnav2_channel` or `decode_bcnav1_channel`, by the signal the channel tracked."""
+    """The decoder of the signal the channel tracked, for every signal that carries its own ephemeris."""
     if signal_type_id == SIGNAL_TYPE_ID:
         return decode_bcnav2_channel(outputs, sat_id)
     if signal_type_id == B1C_SIGNAL_TYPE_ID:
         return decode_bcnav1_channel(outputs, sat_id)
     if signal_type_id == E5A_SIGNAL_TYPE_ID:
         return decode_fnav_channel(outputs, sat_id)
+    if signal_type_id == E1_SIGNAL_TYPE_ID:
+        return decode_inav_channel(outputs, sat_id)
     if signal_type_id == L1C_SIGNAL_TYPE_ID:
         # Not BeiDou, but the same shape: the signal carries its own ephemeris.
         return decode_cnav2_channel(outputs, sat_id)
