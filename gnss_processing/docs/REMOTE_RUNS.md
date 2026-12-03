@@ -196,6 +196,11 @@ also writes a file when it does not record: that file is empty. A job of kind
   it again as a backup. Only one joined file is on the disk at a time.
 - The source files are only read. Do not write into `/media/newstore3`.
 - Do not run notebook 03 on RRF2 data.
+- Notebook 01 tracks the whole block in one cell. The batch gives its
+  `cell_timeout_s` to `pipeline_gui` (`--cell-timeout-s`), so a long block is
+  not cut at the 2 h limit of `configs/pipeline_gui.yml`. `rrf2_all.yml` allows
+  24 h for one cell and 72 h for one task, because its longest block has
+  200 min of samples.
 
 The source settings are in `configs/segment_sources.yml`. The batch file for
 2026-11-18 is `configs/batches/rrf2_20261118.yml`. Look at the blocks and the

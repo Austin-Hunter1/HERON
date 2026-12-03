@@ -21,8 +21,12 @@ state_dir: null
 collects_dir: null
 
 defaults:
-  job_timeout_s: 43200        # 12 h for one channel block
-  cell_timeout_s: 7200
+  # The longest blocks are 56 min and 200 min of samples.  The first test took
+  # 17.9 min for 285 s of GpsL1CA on the loaded server, and L1 has 3 signals.
+  # So a 200-min L1 block can need many hours per signal (user, 2026-12-02:
+  # cell 24 h, task 72 h).
+  job_timeout_s: 259200       # 72 h for one channel block
+  cell_timeout_s: 86400       # 24 h for one notebook cell (the tracking cell of notebook 01)
   retries: 0
   # Checked before each task, and again in the task with the size of its join.
   min_free_gb: 50

@@ -88,6 +88,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--signals", help="Comma-separated SIGNAL_IDs for pipeline_gui")
     parser.add_argument("--min-free-gb", type=float, default=0.0,
                         help="Free space that must stay on the outputs disk after the join")
+    parser.add_argument("--cell-timeout-s", type=int,
+                        help="Time limit of one notebook cell for pipeline_gui (default: its config)")
     parser.add_argument("--config", type=Path, default=sj.DEFAULT_CONFIG)
     parser.add_argument("--outputs", type=Path, help="Default: OUTPUTS_PATH from .env")
     parser.add_argument("extra", nargs="*", help="Extra pipeline_gui arguments (after --)")
@@ -119,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
                "--experiment", "0", "--channel", "0", "--notebooks", args.notebooks]
         if args.signals:
             cmd += ["--signals", args.signals]
+        if args.cell_timeout_s is not None:
+            cmd += ["--cell-timeout-s", str(args.cell_timeout_s)]
         cmd += list(args.extra)
         print("Run: " + " ".join(cmd), flush=True)
         process = subprocess.Popen(cmd, cwd=REPO_ROOT)

@@ -111,7 +111,8 @@ def test_commands(tmp_path):
     tasks = expand(cfg, FakeCatalog())
     pipeline = build_command(tasks[0], cfg, FakeCatalog(), "py", tmp_path)
     assert pipeline == ["py", "-m", "pipeline_gui", "--experiment", "1", "--channel", "0",
-                        "--notebooks", "00,01,02", "--signals", "GpsL5", "--reference", "1, 2, 3"]
+                        "--notebooks", "00,01,02", "--cell-timeout-s", "30", "--signals", "GpsL5",
+                        "--reference", "1, 2, 3"]
     notebook = build_command(tasks[1], cfg, FakeCatalog(), "py", tmp_path)
     assert notebook[:3] == ["py", str(Path("scripts") / "run_notebook.py"), "03"]
     assert "PRN=5" in notebook and str(tmp_path / "n.ipynb") in notebook

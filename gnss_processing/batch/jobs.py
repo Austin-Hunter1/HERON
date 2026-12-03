@@ -139,7 +139,8 @@ def build_command(task: Task, cfg: BatchConfig, catalog: Catalog, python: str,
             raise LookupError(f"experiment '{job.experiment}' is not in the collects folder now.")
         cmd = [python, "-m", "pipeline_gui",
                "--experiment", str(exp_index), "--channel", str(task.channel),
-               "--notebooks", ",".join(job.notebooks)]
+               "--notebooks", ",".join(job.notebooks),
+               "--cell-timeout-s", str(cfg.defaults.cell_timeout_s)]
         if cfg.collects_dir is not None:
             cmd += ["--collects", str(cfg.collects_dir)]
         if job.signals is not None:
@@ -159,7 +160,8 @@ def build_command(task: Task, cfg: BatchConfig, catalog: Catalog, python: str,
         assert job.source is not None and task.segment is not None
         cmd = [python, "-m", "batch.segmented_task", "--source", job.source,
                "--collect-id", task.segment, "--notebooks", ",".join(job.notebooks),
-               "--min-free-gb", str(cfg.defaults.min_free_gb)]
+               "--min-free-gb", str(cfg.defaults.min_free_gb),
+               "--cell-timeout-s", str(cfg.defaults.cell_timeout_s)]
         if job.signals is not None:
             cmd += ["--signals", ",".join(job.signals)]
         return cmd + (["--", *job.args] if job.args else [])

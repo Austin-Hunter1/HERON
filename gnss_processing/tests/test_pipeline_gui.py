@@ -427,3 +427,32 @@ def test_figures_in_signal_subfolders_are_found(tmp_path):
     found = new_or_changed_figures(tmp_path, before)
     assert sorted(p.relative_to(tmp_path).as_posix() for p in found) == [
         "BDS_B2A/09_position_enu.png", "GPS_L5/09_position_enu.png"]
+
+
+@pytest.mark.parametrize("given, expected", [(None, None), ("86400", 86400)])
+def test_cell_timeout_from_the_command_line_wins(monkeypatch, given, expected):
+    """The batch runner gives --cell-timeout-s, so a long collect is not cut at the config limit."""
+    import sys
+
+    import pipeline_gui.__main__ as cli
+
+    seen = {}
+    monkeypatch.setattr(cli, "_cli", lambda args, cfg: seen.setdefault("cfg", cfg) and 0)
+    argv = ["pipeline_gui", "--experiment", "0", "--channel", "0"]
+    if given is not None:
+        argv += ["--cell-timeout-s", given]
+    monkeypatch.setattr(sys, "argv", argv)
+    cli.main()
+    shipped = config_mod.load_config(config_mod.DEFAULT_CONFIG_PATH).cell_timeout_s
+    assert seen["cfg"].cell_timeout_s == (expected if expected is not None else shipped)
+
+
+def test_a_bad_cell_timeout_is_refused(monkeypatch, capsys):
+    import sys
+
+    import pipeline_gui.__main__ as cli
+
+    monkeypatch.setattr(sys, "argv", ["pipeline_gui", "--experiment", "0", "--channel", "0",
+                                      "--cell-timeout-s", "0"])
+    assert cli.main() == 2
+    assert "--cell-timeout-s" in capsys.readouterr().err

@@ -264,7 +264,7 @@ def test_segmented_job_expands_to_one_task_per_channel_block(tmp_path):
     cmd = build_command(tasks[0], cfg, None, "py", tmp_path)
     assert cmd == ["py", "-m", "batch.segmented_task", "--source", "rrf2",
                    "--collect-id", "20261118_160000_l1_a1", "--notebooks", "00,01,02",
-                   "--min-free-gb", "5", "--signals", "GpsL1CA"]
+                   "--min-free-gb", "5", "--cell-timeout-s", "30", "--signals", "GpsL1CA"]
 
 
 def test_segmented_job_with_no_block_cannot_run(tmp_path):
@@ -315,8 +315,9 @@ def test_task_joins_runs_and_deletes(source, tmp_path, monkeypatch):
     monkeypatch.setattr(st.sj, "DEFAULT_CONFIG", tmp_path / "segment_sources.yml")
     code = st.main(["--source", "test", "--collect-id", "20261118_160000_l1_a1",
                     "--config", str(tmp_path / "segment_sources.yml"), "--outputs", str(tmp_path / "outputs"),
-                    "--", "--track-duration-s", "1"])
+                    "--cell-timeout-s", "86400", "--", "--track-duration-s", "1"])
     assert code == 0
+    assert seen["cmd"][seen["cmd"].index("--cell-timeout-s") + 1] == "86400"
     assert seen["files"] == ["20261118_160000_l1_a1.sc8", "manifest.json", "metadata.yml"]
     assert seen["cmd"][-2:] == ["--track-duration-s", "1"]
     assert "--experiment" in seen["cmd"] and seen["cmd"][seen["cmd"].index("--channel") + 1] == "0"
