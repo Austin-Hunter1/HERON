@@ -1,8 +1,8 @@
 # RRF2 (risk-reduction flight 2), all dates: notebooks 00, 01 and 02 on each
 # logging block of each band and antenna (D-119).  No notebook 03 on RRF2 data.
 #
-# The same job as rrf2_20261118.yml, with no date filter.  The tasks run in time
-# order, so the earliest blocks come first.  This batch keeps its own state, so
+# The job of rrf2_20261118.yml, with no date filter, and with GalE1 on L1.  The
+# L1 tasks run first, then the L2 tasks, each in time order.  This batch keeps its own state, so
 # a block that passed in rrf2_20261118 runs again here.  Use this file or
 # rrf2_20261118.yml, not both.
 #
@@ -32,17 +32,31 @@ defaults:
   min_free_gb: 50
 
 jobs:
-  - name: rrf2
+  # L1 and L2 are two jobs, because `signals` names the signals of one band.
+  # GalE1 is off by default in configs/pipeline_gui.yml (D-125), so the L1 job
+  # names it (user, 2026-12-03: "Also add GalE1 to RRF2").
+  - name: rrf2_l1
     kind: segmented
     # Source in configs/segment_sources.yml.
     source: rrf2
     # null: the blocks of all dates.
     dates: null
-    # null or left out: all bands and antennas of the source.
-    bands: null
+    bands: ["L1"]
     antennas: null
     notebooks: ["00", "01", "02"]
-    # null: the band's signals that are on in configs/pipeline_gui.yml.
-    signals: null
+    signals: ["GpsL1CA", "BdsB1C", "GpsL1C", "GalE1"]
     # Extra pipeline_gui arguments, for example ["--track-duration-s", "60"].
+    args: []
+
+  # The L2 job keeps the name "rrf2" of the first version of this file, so the
+  # L2 tasks that passed keep their state and do not run again.
+  - name: rrf2
+    kind: segmented
+    source: rrf2
+    dates: null
+    bands: ["L2"]
+    antennas: null
+    notebooks: ["00", "01", "02"]
+    # null: the band's signals that are on in configs/pipeline_gui.yml (GpsL2C).
+    signals: null
     args: []
