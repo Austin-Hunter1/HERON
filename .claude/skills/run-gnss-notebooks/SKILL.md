@@ -77,7 +77,9 @@ check the injected cell is still cell 0 of the run.
 
 Answers "is this collect usable?" -- sample histogram, PSD, and a full-file
 spectrogram, saved as PNGs beside the collect
-(`<collects_dir>/<experiment>/Figures/<collect_id>/`).
+(`<collects_dir>/<experiment>/Figures/<collect_id>/`). Notebooks 01 and 02 save
+into a subfolder for each signal, `Figures/<collect_id>/<signal_type_id>/`
+(D-107), so GPS L5, B2a and E5a on one collect keep their own figures.
 
 ```bash
 python3 scripts/run_notebook.py 00 --set EXPERIMENT_INDEX=<n> --set CHANNEL_INDEX=<n>

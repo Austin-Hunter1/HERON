@@ -11,6 +11,7 @@ for checks of the pipeline itself; it gives the same report folder.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -136,10 +137,18 @@ def main() -> int:
     assist.add_argument("--assist-dwell", type=int, help="Stage 2 dwell multiplier (default: config)")
     assist.add_argument("--assist-stage1", type=int, help="Stage 1 satellites (default: config)")
     assist.add_argument("--assist-halfwidth-hz", type=float, help="Stage 2 window +/- Hz (default: config)")
+    # The batch runner gives its own cell limit, so a long collect in a batch is not
+    # cut at the window's limit (D-119).
+    parser.add_argument("--cell-timeout-s", type=int,
+                        help="Time limit of one notebook cell, in seconds (default: config)")
     args = parser.parse_args()
 
     try:
         cfg = load_config(Path(args.config))
+        if args.cell_timeout_s is not None:
+            if args.cell_timeout_s < 1:
+                raise ConfigError(f"--cell-timeout-s must be 1 or more, got {args.cell_timeout_s}.")
+            cfg = dataclasses.replace(cfg, cell_timeout_s=args.cell_timeout_s)
     except ConfigError as exc:
         print(f"Config error: {exc}", file=sys.stderr)
         return 2

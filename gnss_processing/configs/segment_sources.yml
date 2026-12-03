@@ -1,0 +1,65 @@
+# Recordings that are split into one-minute segment files (D-119).
+#
+# `utils/segment_join.py` reads this file.  For each source it finds the logging
+# blocks, and joins one block of one channel into one temporary .sc8 file with a
+# metadata.yml, so notebooks 00, 01 and 02 can read it as a normal collect.
+# The batch runner (job kind "segmented") makes the join, runs the notebooks, and
+# deletes the joined file after the notebooks of that block finish.
+#
+# Facts about the RRF2 format (found 2026-12-01 from the files; check them when
+# a new recorder version comes):
+# - The logger writes one segment file each minute, also when it does not record.
+#   A minute with no recording gives an empty .sc8 and an empty .usrp file.
+#   A logging block is a run of non-empty files; an empty file ends it.
+# - Each .usrp file has one 21-byte record for each 1 ms of samples:
+#   uint32 record number, float64 radio (UHD) time [s], float64 computer (Unix,
+#   UTC) time [s], uint8 flag.  The flag is most likely the UHD rx error code
+#   (8 = overflow; to confirm with the data owner).  See drop_flagged_records.
+# - When the recorder stops in the middle of a minute, the last file of the run
+#   ends with a part index record (4 to 20 bytes) and up to about 0.3 s of
+#   samples with no index record.  The join drops them.  The next run starts
+#   again at record 1 with a new radio time; the join starts a new block there.
+#   (Found 2026-12-02: 16 such files on 18 and 19 November, name field 000000.)
+# - The time in the file name is the computer clock (UTC).  It is not
+#   GNSS-disciplined; notebook 02 takes the GPS week from the signal (D-108).
+
+sources:
+  rrf2:
+    # Risk-reduction flight 2 data on the SeNSe servers.  Read only.
+    root: /media/newstore3/platform-uas/rrf2
+    # Band id (as in configs/pipeline_gui.yml) -> folder under root.
+    band_dirs:
+      L1: l1
+      L2: l2
+    # File name without its suffix.  Named groups that the code uses:
+    # freq_mhz, rate_msps, antenna, date (YYYYMMDD), time (HHMMSS).
+    name_pattern: '^GPS(?P<band>L[125])_(?P<freq_mhz>[0-9.]+)_(?P<rate_msps>[0-9.]+)_(?P<antenna>A[0-9]+)_(?P<date>[0-9]{8})_(?P<time>[0-9]{6})_(?P<field>[0-9]{6})_(?P<device>USRP[0-9]+)_(?P<tag>[A-Z0-9]+)$'
+    data_suffix: .sc8
+    index_suffix: .usrp
+    # One index record: struct format (little-endian) and the field positions.
+    record_struct: "<IddB"
+    record_duration_s: 0.001
+    device_time_field: 1
+    host_time_field: 2
+    flag_field: 3
+    # Sample format of the .sc8 data (UHD sc8: interleaved signed 8-bit I, Q).
+    sample_format:
+      bit_depth: 8
+      is_complex: true
+      is_integer: true
+      is_signed: true
+      is_i_lsb: true
+    # A step of the radio time between two records that differs from
+    # record_duration_s by less than this is not a gap.
+    gap_tolerance_s: 1.0e-6
+    # Channel blocks (bands, antennas) that start within this many seconds of
+    # each other get one experiment name.
+    group_window_s: 60
+    # Temporary joined files go to <OUTPUTS_PATH>/<tmp_subdir>/.
+    tmp_subdir: tmp_join
+    # true: the join does not write records whose flag is not 0, and fills
+    # zeros up to the next good record (D-119).  The flag is most likely the
+    # UHD rx error code (8 = overflow); not yet confirmed by the data owner.
+    # At each RRF2 overflow (19 November), 3 records have flag 8 and wrong
+    # radio times, then the time jumps 22 to 68 ms.
+    drop_flagged_records: true

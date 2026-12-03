@@ -1,0 +1,34 @@
+# Copy the results of the lab server runs to this computer (D-124).
+#
+# `python -m utils.server_sync pull sense-process1` reads this file.  It copies
+# the new and changed files of the listed folders from the server outputs
+# folder to <OUTPUTS_PATH>/<local_subdir>/ on this computer.  It never deletes a
+# file, on the server or here.  See docs/REMOTE_RUNS.md, section 7.
+#
+# The local folder keeps the server layout, so a path on the server and a path
+# here differ only in their root:
+#   server:  ~/gnss_outputs/reports/<experiment>/<run>/report.pdf
+#   here:    <OUTPUTS_PATH>/sense-process1/reports/<experiment>/<run>/report.pdf
+
+# The ssh program, with any fixed options.  "ssh" is the OpenSSH client that
+# Windows 10 and 11 include.
+ssh_command: [ssh]
+
+servers:
+  sense-process1:
+    # user@host of the server.
+    ssh_target: auhu3530@sense-process1.int.colorado.edu
+    # Jump host (ssh -J).  sense-process1 does not accept SSH from the VPN, but
+    # morton7 does, and morton7 can reach the server.  null: connect directly.
+    jump_host: auhu3530@morton7.int.colorado.edu
+    # OUTPUTS_PATH on the server.  A relative path starts at the home folder.
+    remote_outputs: gnss_outputs
+    # Folders under remote_outputs to copy.  Not tmp_join (temporary joins of
+    # raw data, D-119) and not batches (runner state; read it on the server).
+    folders: [reports, tracking]
+    # Folder under the local OUTPUTS_PATH that gets the copy.  One folder for
+    # each server keeps server runs apart from the runs made on this computer.
+    local_subdir: sense-process1
+    # The copy stops before it starts when it would leave less than this free
+    # space [GB] on the local disk.
+    min_free_gb: 20
