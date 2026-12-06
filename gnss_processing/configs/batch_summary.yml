@@ -1,0 +1,41 @@
+# Settings of the batch summary report (D-127).
+#
+# `python -m utils.batch_summary` reads this file.  It makes one short PDF for
+# many collects: a timeline of the collects with the result of each signal, a
+# matrix with the numbers, and one page of C/N0 for each collect block.  It
+# reads only the outputs folder (reports/ and tracking/), so it runs the same on
+# the server and on the PC copy of utils.server_sync.
+
+# The signals, in the order of the rows and columns.  Each one names:
+#   id:       the signal type id in the tracking file names (l1_a1_<id>_0-285s.h5)
+#   notebook: the signal name in the report notebooks (01_<notebook>.ipynb)
+#   label:    the text in the figures
+#   band:     the band id in the collect id (l1, l2, ...), lower case
+signals:
+  - {id: GPS_L1CA, notebook: GpsL1CA, label: "GPS L1 C/A", band: l1}
+  - {id: GPS_L1C,  notebook: GpsL1C,  label: "GPS L1C",    band: l1}
+  - {id: BDS_B1C,  notebook: BdsB1C,  label: "BDS B1C",    band: l1}
+  - {id: GAL_E1,   notebook: GalE1,   label: "GAL E1",     band: l1}
+  - {id: GPS_L2C,  notebook: GpsL2C,  label: "GPS L2C",    band: l2}
+
+# The antennas, in the order of the columns.  The collect id ends in _<antenna>
+# (20261118_160921_l1_a1).
+antennas: [a1, a2]
+
+# A channel shorter than this [s] is not counted as tracked: a short channel is
+# a false acquisition or a satellite that set.
+min_channel_s: 10.0
+
+# C/N0 axis of the tracking pages [dB-Hz].
+cn0_range_dbhz: [20.0, 55.0]
+
+# The timeline has one panel for each session: a new session starts after a
+# gap of more than this many minutes with no collect.
+session_gap_min: 60
+
+# The colour of each result.
+status_colors:
+  fix: "#2e9e5b"         # notebook 02 gave a position fix
+  tracked: "#e8b330"     # satellites tracked, but no fix
+  no_signal: "#d4513b"   # notebook 01 ran, and no satellite was tracked
+  not_run: "#c9c9c9"     # no notebook 01 for this signal

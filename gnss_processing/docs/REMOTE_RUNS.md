@@ -254,6 +254,26 @@ type $HOME\.ssh\id_ed25519.pub | ssh -J auhu3530@morton7.int.colorado.edu auhu35
 morton7 and the servers have different home folders, so the key goes to both.
 Protect the key with a passphrase when `ssh-keygen` asks.
 
+### Summary report of a batch (D-127)
+
+One PDF for all the collects of a batch: the result of each signal on each
+antenna, a timeline of the collects, a matrix with the numbers, and one page of
+C/N0 for each block (A1 and A2 side by side). On the server:
+
+```bash
+uv run --frozen python -m utils.batch_summary --experiments "rrf2_*" --name rrf2_all
+```
+
+The report goes to `~/gnss_outputs/reports/batch_summary/<name>_<UTC time>/`, so
+the next pull copies it to the PC. On the PC, from the copy of the server:
+
+```powershell
+.venv\Scripts\python.exe -m utils.batch_summary --outputs D:\01_Data\outputs\sense-process1 --experiments "rrf2_*" --name rrf2_all
+```
+
+The settings (signals, antennas, minimum channel time, colours) are in
+`configs/batch_summary.yml`.
+
 ## 7. What the runner does when something goes wrong
 
 | Event | What happens |
