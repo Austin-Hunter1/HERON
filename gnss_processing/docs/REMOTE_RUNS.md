@@ -289,6 +289,26 @@ bash scripts/start_batch.sh configs/batches/rrf2_nav.yml
 
 Do not run it while `rrf2_all.yml` runs: both use `tmp_join/`.
 
+**Raw power timeline (D-129).** `utils.power_timeline` reads the raw segment
+files of a time window (read only, no join) and plots, against UTC, the mean
+power, the peak-to-mean ratio, the pulses and the samples at the ADC limit of
+each band and antenna. It also makes a histogram of the time between pulses
+(the pulse repetition interval of a radar). Use it to find when an emitter on
+the aircraft switches on or off. The output goes to
+`<OUTPUTS_PATH>/reports/power_timeline/<name>_<UTC>/`, so the sync copies it.
+The settings are in `configs/power_timeline.yml`. Example (the radar test of
+2026-11-19, with the blocks before and after it):
+
+```bash
+uv run --frozen python -m utils.power_timeline --source rrf2 \
+  --start 2026-11-19T15:25:00 --end 2026-11-19T16:06:00 --name radar_1119 \
+  --mark 2026-11-19T15:36:00 2026-11-19T15:46:00
+```
+
+For each second of the window it reads 8 to 10 MB of data for each channel
+(sc8 at 4 to 5 MS/s). Use `--bands` and `--antennas` to read less.
+It can run while a batch runs, because it writes nothing to `tmp_join/`.
+
 ## 7. What the runner does when something goes wrong
 
 | Event | What happens |
