@@ -23,9 +23,11 @@ servers:
     jump_host: auhu3530@morton7.int.colorado.edu
     # OUTPUTS_PATH on the server.  A relative path starts at the home folder.
     remote_outputs: gnss_outputs
-    # Folders under remote_outputs to copy.  Not tmp_join (temporary joins of
-    # raw data, D-119) and not batches (runner state; read it on the server).
-    folders: [reports, tracking]
+    # Folders under remote_outputs to copy.  navigation holds the per-epoch
+    # fixes of notebook 02 (D-128), which the batch summary draws as rover
+    # tracks.  Not tmp_join (temporary joins of raw data, D-119) and not batches
+    # (runner state; read it on the server).
+    folders: [reports, tracking, navigation]
     # Folder under the local OUTPUTS_PATH that gets the copy.  One folder for
     # each server keeps server runs apart from the runs made on this computer.
     local_subdir: sense-process1

@@ -227,7 +227,8 @@ cd D:\03_Projects\UAS_GNSS-R_HERON\00_git\gnss_processing
   your password four times. An SSH key removes the questions (see below).
 - It copies only the files that are new or changed since the last pull. It
   never deletes a file, on the server or on your PC.
-- It copies `reports/` and `tracking/` of `~/gnss_outputs`. It does not copy
+- It copies `reports/`, `tracking/` and `navigation/` (the per-epoch fixes of
+  notebook 02, D-128) of `~/gnss_outputs`. It does not copy
   `tmp_join/` or `batches/`.
 - The files go to `<OUTPUTS_PATH>/sense-process1/`, with the server layout:
 
@@ -271,8 +272,22 @@ the next pull copies it to the PC. On the PC, from the copy of the server:
 .venv\Scripts\python.exe -m utils.batch_summary --outputs D:\01_Data\outputs\sense-process1 --experiments "rrf2_*" --name rrf2_all
 ```
 
-The settings (signals, antennas, minimum channel time, colours) are in
-`configs/batch_summary.yml`.
+The settings (signals, antennas, minimum channel time, colours, rover limits)
+are in `configs/batch_summary.yml`.
+
+**Rover tracks (D-128).** Notebook 02 saves the fix of every epoch in
+`<OUTPUTS_PATH>/navigation/<experiment>/`. The summary then adds a map of the
+track of all blocks and, for each block, the horizontal track, height, ground
+speed and residual RMS of every signal and antenna. Runs of notebook 02 from
+before this change saved no fixes. To give those blocks tracks, run notebook 02
+again on their tracking files (no new tracking; each task joins its block again):
+
+```bash
+uv run --frozen python -m batch plan configs/batches/rrf2_nav.yml
+bash scripts/start_batch.sh configs/batches/rrf2_nav.yml
+```
+
+Do not run it while `rrf2_all.yml` runs: both use `tmp_join/`.
 
 ## 7. What the runner does when something goes wrong
 

@@ -199,3 +199,9 @@ def test_too_little_free_space_stops_before_the_copy(tmp_path):
     with pytest.raises(ss.SyncError, match="Not enough space"):
         ss.pull(cfg, tmp_path / "out", lister=server.lister, fetcher=server.fetcher, say=lambda _t: None)
     assert server.asked == []
+
+
+def test_the_shipped_config_copies_the_rover_fixes():
+    """The batch summary on the PC needs navigation/ (D-128) next to reports/ and tracking/."""
+    cfg = ss.load_config("sense-process1")
+    assert cfg.folders == ("reports", "tracking", "navigation")

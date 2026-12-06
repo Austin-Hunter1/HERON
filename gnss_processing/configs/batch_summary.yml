@@ -1,9 +1,10 @@
-# Settings of the batch summary report (D-127).
+# Settings of the batch summary report (D-127, D-128).
 #
 # `python -m utils.batch_summary` reads this file.  It makes one short PDF for
 # many collects: a timeline of the collects with the result of each signal, a
-# matrix with the numbers, and one page of C/N0 for each collect block.  It
-# reads only the outputs folder (reports/ and tracking/), so it runs the same on
+# matrix with the numbers, a map of the rover track of all blocks, and for each
+# collect block a page of C/N0 and a page of rover tracks.  It reads only the
+# outputs folder (reports/, tracking/ and navigation/), so it runs the same on
 # the server and on the PC copy of utils.server_sync.
 
 # The signals, in the order of the rows and columns.  Each one names:
@@ -11,15 +12,17 @@
 #   notebook: the signal name in the report notebooks (01_<notebook>.ipynb)
 #   label:    the text in the figures
 #   band:     the band id in the collect id (l1, l2, ...), lower case
+#   color:    the line colour of the signal on the rover pages
 signals:
-  - {id: GPS_L1CA, notebook: GpsL1CA, label: "GPS L1 C/A", band: l1}
-  - {id: GPS_L1C,  notebook: GpsL1C,  label: "GPS L1C",    band: l1}
-  - {id: BDS_B1C,  notebook: BdsB1C,  label: "BDS B1C",    band: l1}
-  - {id: GAL_E1,   notebook: GalE1,   label: "GAL E1",     band: l1}
-  - {id: GPS_L2C,  notebook: GpsL2C,  label: "GPS L2C",    band: l2}
+  - {id: GPS_L1CA, notebook: GpsL1CA, label: "GPS L1 C/A", band: l1, color: "#1f5fbf"}
+  - {id: GPS_L1C,  notebook: GpsL1C,  label: "GPS L1C",    band: l1, color: "#6aa3e8"}
+  - {id: BDS_B1C,  notebook: BdsB1C,  label: "BDS B1C",    band: l1, color: "#c2412d"}
+  - {id: GAL_E1,   notebook: GalE1,   label: "GAL E1",     band: l1, color: "#2e9e5b"}
+  - {id: GPS_L2C,  notebook: GpsL2C,  label: "GPS L2C",    band: l2, color: "#8a4fbf"}
 
 # The antennas, in the order of the columns.  The collect id ends in _<antenna>
-# (20261118_160921_l1_a1).
+# (20261118_160921_l1_a1).  On the rover pages the first antenna has solid lines
+# and the others dashed lines.
 antennas: [a1, a2]
 
 # A channel shorter than this [s] is not counted as tracked: a short channel is
@@ -39,3 +42,15 @@ status_colors:
   tracked: "#e8b330"     # satellites tracked, but no fix
   no_signal: "#d4513b"   # notebook 01 ran, and no satellite was tracked
   not_run: "#c9c9c9"     # no notebook 01 for this signal
+
+# Rover pages (D-128): the per-epoch fixes that notebook 02 saves in navigation/.
+rover:
+  # An epoch whose post-fit residual RMS is above this [m] is left off the
+  # tracks: with five or more satellites, a large residual means a bad fix.
+  max_residual_rms_m: 30.0
+  # The ground speed is the horizontal distance over this window [s], divided by
+  # the window.  Shorter shows faster changes but more noise.
+  speed_window_s: 2.0
+  # The track of this signal on the first antenna is the origin of each block
+  # page and the track that the flight overview draws.
+  reference_signal: GPS_L1CA
