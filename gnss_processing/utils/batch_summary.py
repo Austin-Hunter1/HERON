@@ -106,6 +106,10 @@ class SummaryConfig:
     """The ground speed is the distance over this window, divided by its length."""
     reference_signal: str
     """The signal whose A1 track is drawn on the flight overview page."""
+    imagery_enabled: bool = False
+    """Draw satellite imagery under the rover maps (`utils.basemap`, D-128)."""
+    imagery_pixels: int = 1200
+    """About this many image pixels across the larger side of a map."""
 
 
 def load_config(path: Path = DEFAULT_CONFIG) -> SummaryConfig:
@@ -162,6 +166,13 @@ def load_config(path: Path = DEFAULT_CONFIG) -> SummaryConfig:
     if rover.get("reference_signal") not in {s.id for s in specs}:
         raise SummaryError(f"{path}: 'rover.reference_signal' must be the id of one of the signals.")
 
+    imagery = raw.get("imagery")
+    if (not isinstance(imagery, dict) or not isinstance(imagery.get("enabled"), bool)
+            or isinstance(imagery.get("target_pixels"), bool)
+            or not isinstance(imagery.get("target_pixels"), int) or imagery["target_pixels"] < 100):
+        raise SummaryError(f"{path}: 'imagery' must be a mapping with 'enabled' (true or false) and "
+                           "'target_pixels' (a whole number, 100 or more).")
+
     return SummaryConfig(
         signals=tuple(specs),
         antennas=tuple(a.lower() for a in antennas),
@@ -172,6 +183,8 @@ def load_config(path: Path = DEFAULT_CONFIG) -> SummaryConfig:
         max_residual_rms_m=float(rover["max_residual_rms_m"]),
         speed_window_s=float(rover["speed_window_s"]),
         reference_signal=str(rover["reference_signal"]),
+        imagery_enabled=imagery["enabled"],
+        imagery_pixels=int(imagery["target_pixels"]),
     )
 
 
@@ -818,6 +831,68 @@ def _robust_limits(values: list[np.ndarray], margin: float = 0.08, floor: float 
     return mid - span * (0.5 + margin), mid + span * (0.5 + margin)
 
 
+_IMAGERY_FAILED: list[str] = []
+"""The reason when one imagery fetch failed in this run.  The other maps then skip
+the fetch, so a server with no internet access waits for one time-out, not one
+for each page."""
+
+IMAGERY_CREDIT = "Imagery: Esri World Imagery"
+MAX_ZOOM_STEPS = 4
+"""Coarser zoom levels to try when a map needs more tiles than `basemap.MAX_TILES`."""
+
+
+def add_imagery(ax, reference_ecef_m: np.ndarray, cfg: SummaryConfig) -> bool:
+    """
+    Draw satellite imagery under the map in `ax` (axes in km about the reference).
+    Return True when it did.
+
+    Why it can fail and the page still comes: the tiles come from the internet
+    (`utils.basemap`, cached in RESOURCES_PATH/basemap_tiles).  A computer with no
+    access, or no RESOURCES_PATH, gets one warning and maps with no imagery.
+    The ENU frame of the tracks and the flat-Earth frame of the image agree to
+    much less than a line width over a few km (see `utils/basemap.py`).
+    """
+    if not cfg.imagery_enabled or _IMAGERY_FAILED:
+        return False
+    from . import basemap
+    from .solution_io import geodetic
+
+    lat, lon, _ = geodetic(reference_ecef_m.reshape(1, 3))
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    half_m = 1e3 * max(abs(x0), abs(x1), abs(y0), abs(y1))
+    zoom = basemap.choose_zoom(half_m, float(lat[0]), target_pixels=cfg.imagery_pixels)
+    bm = None
+    try:
+        for _ in range(MAX_ZOOM_STEPS):
+            try:
+                bm = basemap.fetch_satellite_basemap(float(lat[0]), float(lon[0]), half_m, zoom=zoom)
+                break
+            except ValueError:
+                zoom -= 1  # too many tiles: a coarser image
+    except Exception as exc:  # noqa: BLE001 - any network or file error: draw no imagery
+        _IMAGERY_FAILED.append(f"{type(exc).__name__}: {exc}")
+        print(f"Warning: no satellite imagery on the rover maps ({_IMAGERY_FAILED[0]}).", file=sys.stderr)
+        return False
+    if bm is None:
+        return False
+    e0, e1, n0, n1 = (v / 1e3 for v in bm.extent_m)
+    ax.imshow(bm.image, extent=(e0, e1, n0, n1), zorder=0, interpolation="bilinear")
+    ax.set_xlim(x0, x1)
+    ax.set_ylim(y0, y1)
+    # Bottom left: the legend often takes the bottom right.
+    ax.text(0.01, 0.01, IMAGERY_CREDIT, transform=ax.transAxes, ha="left", va="bottom",
+            fontsize=6, color="white")
+    return True
+
+
+def _halo(lw: float) -> list:
+    """A white edge round a line, so it shows on dark imagery."""
+    from matplotlib import patheffects
+
+    return [patheffects.withStroke(linewidth=lw + 1.6, foreground="white", alpha=0.8)]
+
+
 def plot_rover_block(experiment: str, entries: list[Entry], cfg: SummaryConfig):
     """
     The rover track of one block from every signal and antenna, or None when no
@@ -849,8 +924,9 @@ def plot_rover_block(experiment: str, entries: list[Entry], cfg: SummaryConfig):
         e = tr.entry
         label = f"{e.antenna.upper()} {e.signal.label} ({tr.kept:,}/{tr.total:,} ep)"
         kw = dict(color=e.signal.color, ls=styles.get(e.antenna, "-"), lw=0.9, rasterized=True)
-        ax_map.plot(tr.enu_m[:, 0] / 1e3, tr.enu_m[:, 1] / 1e3, label=label, **kw)
-        ax_map.plot(tr.enu_m[0, 0] / 1e3, tr.enu_m[0, 1] / 1e3, "o", color=e.signal.color, ms=4)
+        ax_map.plot(tr.enu_m[:, 0] / 1e3, tr.enu_m[:, 1] / 1e3, label=label, path_effects=_halo(0.9), **kw)
+        ax_map.plot(tr.enu_m[0, 0] / 1e3, tr.enu_m[0, 1] / 1e3, "o", color=e.signal.color, ms=4,
+                    mec="white")
         ax_h.plot(tr.time, tr.enu_m[:, 2], **kw)
         ax_v.plot(tr.time, tr.speed_mps, **kw)
         keep = kept_epochs(e, cfg)
@@ -859,9 +935,10 @@ def plot_rover_block(experiment: str, entries: list[Entry], cfg: SummaryConfig):
     ax_map.set_xlim(*(v / 1e3 for v in _robust_limits([t.enu_m[:, 0] for t in tracks])))
     ax_map.set_ylim(*(v / 1e3 for v in _robust_limits([t.enu_m[:, 1] for t in tracks])))
     ax_map.set_aspect("equal", adjustable="box")
+    imagery = add_imagery(ax_map, ref, cfg)
     ax_map.set_xlabel("East [km]")
     ax_map.set_ylabel("North [km]")
-    ax_map.grid(alpha=0.3)
+    ax_map.grid(alpha=0.3, color="white" if imagery else "#b0b0b0")
     ax_map.legend(fontsize=6.5, loc="best")
     ax_map.set_title("Horizontal track (dot = first epoch)", fontsize=9, loc="left")
     ax_h.set_ylim(*_robust_limits([t.enu_m[:, 2] for t in tracks], floor=20.0))
@@ -915,15 +992,17 @@ def plot_rover_overview(entries: list[Entry], cfg: SummaryConfig):
         tracks.append(tr)
         color = cmap(i % 20)
         ax.plot(tr.enu_m[:, 0] / 1e3, tr.enu_m[:, 1] / 1e3, color=color, lw=1.0, rasterized=True,
+                path_effects=_halo(1.0),
                 label=f"{str(tr.time[0])[:16].replace('T', ' ')}  {e.experiment}  "
                       f"({e.antenna.upper()} {e.signal.label})")
-        ax.plot(tr.enu_m[0, 0] / 1e3, tr.enu_m[0, 1] / 1e3, "o", color=color, ms=4)
+        ax.plot(tr.enu_m[0, 0] / 1e3, tr.enu_m[0, 1] / 1e3, "o", color=color, ms=4, mec="white")
     ax.set_xlim(*(v / 1e3 for v in _robust_limits([t.enu_m[:, 0] for t in tracks])))
     ax.set_ylim(*(v / 1e3 for v in _robust_limits([t.enu_m[:, 1] for t in tracks])))
     ax.set_aspect("equal", adjustable="box")
+    imagery = add_imagery(ax, ref, cfg)
     ax.set_xlabel("East [km]")
     ax.set_ylabel("North [km]")
-    ax.grid(alpha=0.3)
+    ax.grid(alpha=0.3, color="white" if imagery else "#b0b0b0")
     ax.legend(fontsize=7, loc="best", title="Block start (GPS time)", title_fontsize=7)
     from .solution_io import geodetic
 

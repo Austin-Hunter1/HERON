@@ -54,3 +54,13 @@ rover:
   # The track of this signal on the first antenna is the origin of each block
   # page and the track that the flight overview draws.
   reference_signal: GPS_L1CA
+
+# Satellite imagery under the rover maps (utils/basemap.py: Esri World Imagery,
+# no key).  The tiles come from the internet once and are kept in
+# <RESOURCES_PATH>/basemap_tiles.  With no internet access the report prints one
+# warning and draws the maps with no imagery.
+imagery:
+  enabled: true
+  # About this many image pixels across a map.  More gives a sharper image and
+  # more tiles; a map that needs more than 64 tiles gets a coarser zoom.
+  target_pixels: 1200

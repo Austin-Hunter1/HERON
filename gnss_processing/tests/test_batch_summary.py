@@ -16,6 +16,18 @@ from utils import batch_summary as bs
 EXP = "rrf2_20261118_160921"
 
 
+@pytest.fixture(autouse=True)
+def no_imagery_download(monkeypatch):
+    """The tests never use the internet: an imagery fetch fails as with no access."""
+    from utils import basemap
+
+    def offline(*args, **kwargs):
+        raise OSError("no network in the tests")
+
+    monkeypatch.setattr(basemap, "fetch_satellite_basemap", offline)
+    monkeypatch.setattr(bs, "_IMAGERY_FAILED", [])
+
+
 def _load_raw(raw: dict, folder: Path) -> bs.SummaryConfig:
     """Write `raw` as a config file in `folder` and load it."""
     target = folder / "batch_summary_test.yml"
@@ -101,6 +113,9 @@ def test_the_shipped_config_loads():
     ("rover", {"max_residual_rms_m": 0, "speed_window_s": 2, "reference_signal": "GPS_L1CA"}, "max_residual"),
     ("rover", {"max_residual_rms_m": 30, "speed_window_s": 2, "reference_signal": "GPS_X"}, "reference_signal"),
     ("status_colors", {"fix": "red"}, "status_colors"),
+    ("imagery", None, "imagery"),
+    ("imagery", {"enabled": "yes", "target_pixels": 1200}, "imagery"),
+    ("imagery", {"enabled": True, "target_pixels": 10}, "imagery"),
 ])
 def test_a_bad_config_value_is_named(tmp_path, key, value, message):
     raw = yaml.safe_load(bs.DEFAULT_CONFIG.read_text(encoding="utf-8"))
@@ -280,3 +295,51 @@ def test_the_report_has_rover_pages_when_fixes_were_saved(outputs, tmp_path):
     assert {"03_rover_overview.png", f"rover_{EXP}.png"} <= names
     header = (out / "summary.csv").read_text(encoding="utf-8").splitlines()[0]
     assert "rover_rms_median_m" in header and "solution_file" in header
+
+
+def test_imagery_goes_under_the_rover_map(outputs, monkeypatch):
+    from utils import basemap
+
+    calls = []
+
+    def fake(lat, lon, half_m, zoom=None):
+        calls.append((lat, lon, half_m, zoom))
+        return basemap.Basemap(np.zeros((8, 8, 3), np.uint8), (-half_m, half_m, -half_m, half_m), zoom)
+
+    monkeypatch.setattr(basemap, "fetch_satellite_basemap", fake)
+    write_solution(outputs, "l1_a1_GPS_L1CA_0-285s.h5")
+    cfg = bs.load_config()
+    fig = bs.plot_rover_block(EXP, bs.collect_entries(outputs, "rrf2_*", cfg), cfg)
+    ax_map = fig.axes[0]
+    assert len(calls) == 1 and calls[0][0] == pytest.approx(37.08, abs=0.01)
+    assert len(ax_map.images) == 1
+    assert any(t.get_text() == bs.IMAGERY_CREDIT for t in ax_map.texts)
+
+
+def test_too_many_tiles_gives_a_coarser_zoom(outputs, monkeypatch):
+    from utils import basemap
+
+    zooms = []
+
+    def fake(lat, lon, half_m, zoom=None):
+        zooms.append(zoom)
+        if len(zooms) < 3:
+            raise ValueError("too many tiles")
+        return basemap.Basemap(np.zeros((8, 8, 3), np.uint8), (-half_m, half_m, -half_m, half_m), zoom)
+
+    monkeypatch.setattr(basemap, "fetch_satellite_basemap", fake)
+    write_solution(outputs, "l1_a1_GPS_L1CA_0-285s.h5")
+    cfg = bs.load_config()
+    fig = bs.plot_rover_block(EXP, bs.collect_entries(outputs, "rrf2_*", cfg), cfg)
+    assert zooms[1] == zooms[0] - 1 and zooms[2] == zooms[0] - 2
+    assert len(fig.axes[0].images) == 1
+
+
+def test_no_internet_gives_one_warning_and_maps_with_no_imagery(outputs, capsys):
+    write_solution(outputs, "l1_a1_GPS_L1CA_0-285s.h5")
+    cfg = bs.load_config()
+    entries = bs.collect_entries(outputs, "rrf2_*", cfg)
+    first = bs.plot_rover_block(EXP, entries, cfg)
+    second = bs.plot_rover_overview(entries, cfg)
+    assert len(first.axes[0].images) == 0 and len(second.axes[0].images) == 0
+    assert capsys.readouterr().err.count("no satellite imagery") == 1
