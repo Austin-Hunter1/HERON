@@ -15,6 +15,8 @@ What one file holds (one row for each epoch, NaN where no fix was possible):
     epoch_uptime_ms     receiver uptime of the epoch
     gps_time_s          seconds since the GPS epoch (1980-01-06), in GPS time,
                         also for BeiDou (BDT is converted).  NaN without a week.
+                        `load_solution` computes it again from receive_tow_s,
+                        week and time_system, and does not read it.
     receive_tow_s       the time of week of the solve, in its own time system
     position_ecef_m     (N, 3)
     latitude_deg, longitude_deg, height_m
@@ -35,7 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .time_systems import SECONDS_PER_WEEK, bdt_to_gpst
+from .time_systems import GPST_MINUS_BDT_S, SECONDS_PER_WEEK
 
 FORMAT_VERSION = 1
 SUFFIX = "_solution.h5"
@@ -78,27 +80,28 @@ def gps_seconds(receive_tow_s: np.ndarray, week: int | None, time_system: str) -
     """
     Seconds since the GPS epoch for each epoch, in GPS time.
 
+    `week` is a GPS week for every signal: notebook 02 gives `obs.week` from
+    `utils.decoded_week`, which turns a BeiDou week into a GPS week.  Only the
+    time of week is in `time_system`.  So a BeiDou (BDT) time of week only moves
+    by the 14 s that BDT is behind GPS time; the week does not change.  (Before
+    this was found, the BDT week was converted again, which put the BeiDou
+    epochs 1356 weeks late; `load_solution` computes the time again, so old
+    files read correctly.)
+
     The time of week can wrap at the end of a week inside one run, so a time of
-    week far below the first one belongs to the next week.  BeiDou time (BDT) is
-    14 s behind GPS time and counts weeks from 2006, so it is converted.
+    week far below the first one belongs to the next week.  Known limit: in the
+    14 s at the start of a GPS week, a BDT time of week still counts the old
+    week; the result is then one week early.
     """
     tow = np.asarray(receive_tow_s, dtype=float)
+    if time_system not in ("GPST", "BDT"):
+        raise ValueError(f"unknown time system {time_system!r}; expected 'GPST' or 'BDT'.")
     if week is None or tow.size == 0:
         return np.full(tow.shape, np.nan)
     first = tow[np.isfinite(tow)][0] if np.isfinite(tow).any() else 0.0
     weeks = np.where(tow < first - SECONDS_PER_WEEK / 2, week + 1, week)
-    if time_system == "BDT":
-        out = np.empty_like(tow)
-        for i, (w, t) in enumerate(zip(weeks, tow, strict=True)):
-            if np.isfinite(t):
-                gw, gt = bdt_to_gpst(int(w), float(t))
-                out[i] = gw * SECONDS_PER_WEEK + gt
-            else:
-                out[i] = np.nan
-        return out
-    if time_system != "GPST":
-        raise ValueError(f"unknown time system {time_system!r}; expected 'GPST' or 'BDT'.")
-    return weeks * float(SECONDS_PER_WEEK) + tow
+    shift = GPST_MINUS_BDT_S if time_system == "BDT" else 0.0
+    return weeks * float(SECONDS_PER_WEEK) + tow + shift
 
 
 def geodetic(position_ecef_m: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -180,6 +183,12 @@ def load_solution(path: Path) -> SolutionFile:
         if version > FORMAT_VERSION:
             raise ValueError(f"{path} has format version {version}; this code reads up to {FORMAT_VERSION}. "
                              "Pull the newer code.")
+        # The GPS time is computed again from the stored week and time of week,
+        # not read: files written before the BeiDou week fix have a wrong
+        # gps_time_s for BDT (see gps_seconds).
+        week = int(f.attrs.get("week", -1))
+        time_system = str(f.attrs["time_system"])
+        gps_time_s = gps_seconds(f["receive_tow_s"][()], None if week < 0 else week, time_system)
         return SolutionFile(
             path=path,
             collect_id=str(f.attrs["collect_id"]),
@@ -188,7 +197,7 @@ def load_solution(path: Path) -> SolutionFile:
             time_system=str(f.attrs["time_system"]),
             sat_ids=list(json.loads(str(f.attrs["sat_ids"]))),
             epoch_uptime_ms=f["epoch_uptime_ms"][()],
-            gps_time_s=f["gps_time_s"][()],
+            gps_time_s=gps_time_s,
             position_ecef_m=f["position_ecef_m"][()],
             latitude_deg=f["latitude_deg"][()],
             longitude_deg=f["longitude_deg"][()],

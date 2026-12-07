@@ -202,7 +202,7 @@ def test_the_report_writes_pdf_csv_and_pages(outputs, tmp_path):
 
 
 def write_solution(outputs: Path, tracking_name: str, n: int = 50, step_m: float = 2.0,
-                   bad_epoch: int | None = None) -> Path:
+                   bad_epoch: int | None = None, sats: int = 5) -> Path:
     """A straight eastward track, one epoch each 100 ms, saved as notebook 02 saves it."""
     from utils import navigation, solution_io
 
@@ -214,7 +214,7 @@ def write_solution(outputs: Path, tracking_name: str, n: int = 50, step_m: float
         residuals[bad_epoch] = 100.0
     sol = navigation.SolutionSeries(
         epoch_uptime_ms=np.arange(n) * 100.0, receive_time_s=242_357.0 + np.arange(n) * 0.1,
-        position_ecef_m=pos, clock_bias_m=np.zeros(n), num_satellites=np.full(n, 5),
+        position_ecef_m=pos, clock_bias_m=np.zeros(n), num_satellites=np.full(n, sats),
         residuals_m=residuals, sat_ids=["G03", "G16", "G26", "G28", "G31"])
     tracking = outputs / "tracking" / EXP / tracking_name
     return solution_io.save_solution(solution_io.solution_path(outputs, EXP, tracking), sol, week=2444,
@@ -230,6 +230,14 @@ def test_a_saved_solution_gives_the_rover_rms_and_a_fix(outputs):
     assert by_signal["GPS_L1CA"].rms_text == "1.0 m"
     assert by_signal["GPS_L1C"].status == "fix"
     assert by_signal["BDS_B1C"].rms_text == ""
+
+
+def test_four_satellite_fixes_give_no_rover_rms(outputs):
+    # A 4-satellite fix fits every range exactly: its 0 m RMS is not a quality.
+    write_solution(outputs, "l1_a1_GPS_L1CA_0-285s.h5", sats=4)
+    by_signal = {e.signal.id: e for e in bs.collect_entries(outputs, "rrf2_*", bs.load_config())}
+    assert by_signal["GPS_L1CA"].status == "fix"
+    assert by_signal["GPS_L1CA"].rover_rms_m is None
 
 
 def test_without_a_saved_solution_the_held_rms_is_in_brackets(outputs):

@@ -38,10 +38,24 @@ def test_gps_seconds_wrap_into_the_next_week():
     assert t[1] - t[0] == pytest.approx(1.0)
 
 
-def test_beidou_time_is_converted_to_gps_time():
-    (t,) = solution_io.gps_seconds(np.array([100.0]), 1088, "BDT")
+def test_beidou_time_of_week_moves_14_s_and_the_gps_week_stays():
+    # Notebook 02 gives a GPS week also for BeiDou (decoded_week adds 1356).
+    gps_week = 1088 + 1356
+    (t,) = solution_io.gps_seconds(np.array([100.0]), gps_week, "BDT")
     week, tow = bdt_to_gpst(1088, 100.0)
     assert t == pytest.approx(week * SECONDS_PER_WEEK + tow)
+    assert t == pytest.approx(gps_week * SECONDS_PER_WEEK + 114.0)
+
+
+def test_an_old_beidou_file_reads_with_the_right_time(tmp_path):
+    import h5py
+
+    path = solution_io.save_solution(tmp_path / "s.h5", make_solution(), week=2445, time_system="BDT",
+                                     collect_id="c", experiment_name="e", signal_type_id="BDS_B1C")
+    with h5py.File(path, "a") as f:
+        f["gps_time_s"][...] = 1356 * SECONDS_PER_WEEK + f["gps_time_s"][()]  # the old fault
+    back = solution_io.load_solution(path)
+    assert back.gps_time_s[0] == pytest.approx(2445 * SECONDS_PER_WEEK + 242_357.0 + 14.0)
 
 
 def test_no_week_gives_nan_time():

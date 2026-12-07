@@ -59,6 +59,9 @@ STATUS_TEXT = {
     "no_signal": "no satellite tracked",
     "not_run": "not run",
 }
+MIN_SATS_FOR_RMS = 5
+"""Satellites an epoch needs for its residual RMS to count: one more than the four
+unknowns of a fix.  A fact of the solve, not a setting."""
 COLLECT_ID = re.compile(
     r"^(?P<date>\d{8})_(?P<time>\d{6})_(?P<band>[a-z0-9]+)_(?P<antenna>[a-z0-9]+)(?:_\d+s)?$")
 """Collect ids of segment joins (D-119), <UTC date>_<UTC time>_<band>_<antenna>, and
@@ -383,7 +386,10 @@ def attach_solution(entry: Entry, navigation_dir: Path) -> None:
         print(f"Warning: cannot read {path}: {exc}", file=sys.stderr)
         return
     entry.solution = sol
-    good = sol.valid & np.isfinite(sol.residual_rms_m)
+    # Only epochs with more satellites than unknowns (x, y, z, clock): with four
+    # satellites the fix fits every range exactly, so its residual RMS is 0 m and
+    # says nothing about the quality.  A run with only such epochs gets no rover RMS.
+    good = sol.valid & np.isfinite(sol.residual_rms_m) & (sol.num_satellites > MIN_SATS_FOR_RMS - 1)
     if good.any():
         entry.rover_rms_m = float(np.median(sol.residual_rms_m[good]))
     if sol.valid.any() and entry.channels:
