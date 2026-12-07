@@ -47,6 +47,7 @@ from . import bds_b1c
 from . import bds_b2a
 from . import gps_l1c
 from . import bpsk_acquisition
+from . import gal_e1
 from . import gal_e5a
 from . import sample_streaming
 from . import secondary_code
@@ -407,6 +408,83 @@ class GalE5a(Signal):
         ]
 
 
+class GalE1(Signal):
+    """
+    Galileo E1 open service, narrow-band model by default (D-125, ported from Frances
+    Bailey's Gal-E1 work).  Data E1-B and pilot E1-C share one carrier phase with equal
+    power, both at 1.023 Mcps with a 4092-chip, 4 ms primary code (ICD Eq. 12, Table 10).
+
+    Component order is fixed, because the policies and `utils.nav.symbols` key on it:
+    0 = E1-B (I/NAV data, one 4 ms symbol per primary period), 1 = E1-C (the pilot, with
+    the 25-chip CS25 overlay, so 100 ms in all).  The data is ready for I/NAV decoding.
+
+    Modulation is CBOC: alpha * BOC(1,1) +/- beta * BOC(6,1), sine phase.  The narrow-band
+    model keeps only the BOC(1,1) part (10/11 of the power), as B1C does (D-062): HERON
+    collects are too narrow for BOC(6,1).  A BPSK replica would be wrong here: against
+    sine BOC(1,1) it has a null at zero lag and peaks half a chip off.  With
+    `SignalOptions(boc61=True)` the BOC(6,1) parts join as components 2 (E1B61) and
+    3 (E1C61).  Correlation is linear, so CBOC = the weighted sum of these correlations,
+    and the int8 correlator needs no CBOC kind (D-125 c).
+
+    Sign: E1-C enters the composite signal with a minus sign (ICD Eq. 12).  The E1-C
+    replica carries that sign, so the replica matches what the satellite sends, and E1-B
+    symbols come out with the ICD sign when the carrier locks on E1-C.  Acquisition does
+    not see the sign.  SVID 1 to 36 are assigned (ICD 3.6).  Codes exist up to 50.
+    """
+
+    signal_type_id = "GAL_E1"
+    link = LINKS[LinkId.L1]
+    carrier_freq_hz = gal_e1.CARRIER_FREQ_HZ
+    tracking_code_rate_chips_per_sec = gal_e1.CODE_RATE_CHIPS_PER_SEC
+    primary_period_ms = gal_e1.PRIMARY_PERIOD_MS
+    sat_id_prefix = "E"
+    default_prns = tuple(range(gal_e1.FIRST_PRN, gal_e1.LAST_ASSIGNED_PRN + 1))
+    supports_boc61 = True
+    default_boc61 = False
+
+    @classmethod
+    def _build_components(cls, prn: int) -> list[CodeComponent]:
+        # The cached codes are read-only; each component gets its own copy.
+        code_b = gal_e1.generate_data_code(prn).copy()
+        code_c = gal_e1.generate_pilot_code(prn).copy()
+        overlay_c = gal_e1.pilot_secondary_code().copy()
+        boc11 = Subcarrier(kind=SubcarrierKind.BOC_SIN, rate_hz=gal_e1.BOC11_SUBCARRIER_RATE_HZ)
+        boc61 = Subcarrier(kind=SubcarrierKind.BOC_SIN, rate_hz=gal_e1.BOC61_SUBCARRIER_RATE_HZ)
+        # Each component has half of the power; inside it, alpha^2 = 10/11 is BOC(1,1)
+        # and beta^2 = 1/11 is BOC(6,1).
+        half_boc11 = 0.5 * gal_e1.CBOC_ALPHA**2
+        half_boc61 = 0.5 * gal_e1.CBOC_BETA**2
+        pilot_sign = gal_e1.E1C_COMPOSITE_SIGN
+        components = [
+            CodeComponent(
+                name="E1B", sequence=code_b, branch=Branch.I, power_weight=half_boc11,
+                symbol_period_ms=gal_e1.DATA_SYMBOL_PERIOD_MS, subcarrier=boc11,
+            ),
+            CodeComponent(
+                name="E1C", sequence=(pilot_sign * code_c).astype(np.int8), branch=Branch.I,
+                overlay=overlay_c, power_weight=half_boc11, subcarrier=boc11,
+            ),
+        ]
+        if cls.boc61_enabled:
+            # Eq. 12: the BOC(6,1) term of E1-B has sign +1 (CBOC(+)).  The E1-C term has
+            # the CBOC(-) sign times the composite minus sign: (-1) * (-1) = +1.
+            # Wide band only: BOC(6,1) needs more than about 14 Msps.
+            components += [
+                CodeComponent(
+                    name="E1B61", sequence=(gal_e1.E1B_BOC61_SIGN * code_b).astype(np.int8),
+                    branch=Branch.I, power_weight=half_boc61,
+                    symbol_period_ms=gal_e1.DATA_SYMBOL_PERIOD_MS, subcarrier=boc61,
+                ),
+                CodeComponent(
+                    name="E1C61",
+                    sequence=(pilot_sign * gal_e1.E1C_BOC61_SIGN * code_c).astype(np.int8),
+                    branch=Branch.I, overlay=overlay_c, power_weight=half_boc61,
+                    subcarrier=boc61,
+                ),
+            ]
+        return components
+
+
 class BdsB1C(Signal):
     """
     BeiDou B1C (open service), narrow-band model: a data component on I and
@@ -558,6 +636,7 @@ SIGNALS: dict[str, type[Signal]] = {
     BdsB2a.signal_type_id: BdsB2a,
     BdsB1C.signal_type_id: BdsB1C,
     GalE5a.signal_type_id: GalE5a,
+    GalE1.signal_type_id: GalE1,
 }
 SIGNALS[GpsL1C.signal_type_id] = GpsL1C
 
@@ -642,11 +721,20 @@ ACQUISITION_POLICIES["GPS_L1C"] = AcquisitionPolicy(component_name="L1CP")
 # are both 10230 chips, so locating one locates the other.
 ACQUISITION_POLICIES["BDS_B2A"] = AcquisitionPolicy(component_name="B2aP")
 
-# E5a: as B2a.  The pilot E5aQ is dataless, and its 100 ms overlay is not folded into the replica
-# (a 100 ms replica would make a 10 Hz Doppler bin and 100 times the search grid).  Acquisition
-# pins the code phase modulo one 1 ms primary period; the overlay phase comes from the post-lock
-# search.
-ACQUISITION_POLICIES["GAL_E5A"] = AcquisitionPolicy(component_name="E5aQ")
+# E5a: acquire on the DATA component E5aI with its overlay CS20 folded in (D-109), as GPS L5
+# folds NH20 into Q.  Why not the pilot: E5aQ's overlay CS100 is 100 ms and different for each
+# satellite, so it could not be folded in, and the pilot was searched in 1 ms coherent blocks.
+# On the 2026-11-16 payload data (15 Msps) that found only the two strongest satellites (about
+# 38 dB-Hz); a 300 ms test found five more at their almanac Doppler.  CS20 is 20 chips, the same
+# for every satellite, and one pass is exactly one 20 ms F/NAV symbol, so the 20 ms replica
+# allows 5 ms coherent blocks (about 7 dB more on each block) at half the component power.
+#
+# The L5 note above applies here too: the symbol period equals the overlay period, so a block
+# that straddles a symbol edge can score a neighbouring CS20 index.  That does not reach
+# tracking: the 20 ms replica is shorter than the 100 ms overlay counter, so
+# `acquisition_resolves_overlay_phase` is False and the post-lock search still finds the
+# overlay phase, as before.  Only the code phase modulo 1 ms and the Doppler are used.
+ACQUISITION_POLICIES["GAL_E5A"] = AcquisitionPolicy(component_name="E5aI", include_overlay=True)
 
 # B1C: acquire on the pilot's BOC(1,1) part.  It has 29/44 of the power against
 # 1/4 for the data, and it is dataless inside one 10 ms period.  The 1800-chip
@@ -654,6 +742,14 @@ ACQUISITION_POLICIES["GAL_E5A"] = AcquisitionPolicy(component_name="E5aQ")
 # modulo 10 ms and the post-lock FFT search finds the overlay phase.  Data and
 # pilot are both 10230 chips, so nothing is left ambiguous.
 ACQUISITION_POLICIES["BDS_B1C"] = AcquisitionPolicy(component_name="B1CP")
+
+# E1: acquire on the pilot E1-C (as Gal-E1 did).  It is dataless inside one 4 ms period, so
+# no symbol flip breaks a block, while E1-B flips every 4 ms.  The CS25 overlay is not folded
+# in: that would make a 100 ms replica (10 Hz bins, 25 times the grid).  So acquisition pins
+# the code phase modulo 4 ms and the post-lock search finds the CS25 phase.  E1-B and E1-C
+# are both 4092 chips, so nothing is left ambiguous.  The replica is the BOC(1,1) part of
+# the pilot, so a wide-band variant acquires the same way.
+ACQUISITION_POLICIES["GAL_E1"] = AcquisitionPolicy(component_name="E1C")
 
 
 @dataclass(frozen=True)
@@ -826,6 +922,31 @@ TRACKING_POLICIES["BDS_B1C:wb"] = TrackingPolicy(
     overlay_prompts_to_observe=200,
 )
 
+# E1 (D-125): carrier on the pilot E1-C (component 1).  E1-B and E1-C are on the same
+# carrier phase (as L1C), so the data is not in quadrature.  Costas stays on until the CS25
+# overlay is stripped: until then it flips the pilot's sign every 4 ms.  The delay loop
+# uses both components (equal power, about 3 dB), as for E5a.  This corrects the Gal-E1
+# policy, which put the delay loop on E1-B alone.  CS25 has only 25 offsets, so the default
+# brute-force overlay search is used; its window of whole periods is 0.4 s.  The coherent
+# ceiling is read off the code set: the 4 ms E1-B symbol sets it.
+TRACKING_POLICIES["GAL_E1"] = TrackingPolicy(
+    discriminator_policy=tracking_channel.LoopDiscriminatorPolicy(
+        carrier_component=1, code_components=(0, 1), costas=True
+    ),
+    synced_discriminator_policy=tracking_channel.LoopDiscriminatorPolicy(
+        carrier_component=1, code_components=(0, 1), costas=False
+    ),
+)
+# Wide-band E1: the two BOC(6,1) parts join the delay loop.  The carrier stays on E1-C.
+TRACKING_POLICIES["GAL_E1:wb"] = TrackingPolicy(
+    discriminator_policy=tracking_channel.LoopDiscriminatorPolicy(
+        carrier_component=1, code_components=(0, 1, 2, 3), costas=True
+    ),
+    synced_discriminator_policy=tracking_channel.LoopDiscriminatorPolicy(
+        carrier_component=1, code_components=(0, 1, 2, 3), costas=False
+    ),
+)
+
 TRACKING_POLICIES["GPS_L1C"] = TrackingPolicy(
     # Carrier on L1CP, the pilot, from the start -- three times L1CD's power.
     # Unlike L5 there is no quadrature penalty for choosing either, since both
@@ -933,6 +1054,48 @@ def acquisition_resolves_overlay_phase(
     """
     period = signal.overlay_period_ms
     return period > 0 and acquisition_code_period_ms(signal_type, signal) >= period
+
+
+def handover_code_phase_ms(signal_type: type[Signal], signal: Signal, acquired_ms: float) -> float:
+    """
+    The acquired code phase that tracking starts from.
+
+    Unchanged, except when acquisition folds an overlay into its replica but the
+    replica is shorter than the overlay counter (`acquisition_resolves_overlay_phase`
+    is False): then the phase is reduced modulo one primary period.  Why: the
+    whole periods of such a phase name an overlay index that tracking does not
+    use (it finds the overlay phase itself after lock), and on a signal whose
+    symbol equals the folded overlay (E5aI x CS20, D-109) a data flip can make
+    that index wrong.  Tracking also places its long epochs from the code phase,
+    so a wrong index would put them off the symbol edge.  Modulo one period, the
+    hand-over is the same as for a pilot acquired without its overlay.
+    """
+    if not _acquired_overlay_index_untrusted(signal_type, signal):
+        return acquired_ms
+    return acquired_ms % signal_type.primary_period_ms
+
+
+def reacquisition_ambiguity_ms(signal_type: type[Signal], signal: Signal, acquired_ambiguity_ms: float) -> float:
+    """
+    The code phase ambiguity a re-acquisition may use to measure a tracking gap.
+
+    `tracking_supervisor.ChannelSupervisor.try_reacquire` wraps (re-acquired - predicted)
+    code phase into +/- half of this, and adds the result to the prediction.  For a
+    signal whose acquired overlay index is not trusted (`handover_code_phase_ms`), only
+    the code phase modulo one primary period is real, so the ambiguity is one primary
+    period.  Why (D-110 follow-up): with the 20 ms E5aI x CS20 replica of D-109, a
+    loss of lock on E34 (2026-11-16, session 172026) was read as a -2 ms gap, and every
+    epoch before it was 600 km off.  Every other signal keeps the acquisition's own value.
+    """
+    if not _acquired_overlay_index_untrusted(signal_type, signal):
+        return acquired_ambiguity_ms
+    return float(signal_type.primary_period_ms)
+
+
+def _acquired_overlay_index_untrusted(signal_type: type[Signal], signal: Signal) -> bool:
+    """True when acquisition folds in an overlay that is shorter than the overlay counter."""
+    policy = policy_for(ACQUISITION_POLICIES, signal_type)
+    return policy.include_overlay and not acquisition_resolves_overlay_phase(signal_type, signal)
 
 
 def build_ambiguity_search(
@@ -1287,7 +1450,7 @@ def create_tracking_channels(
         # instead of the wrapped value being used as if it were cumulative.
         override_code_phase_ms = (code_phase_ms_overrides or {}).get(signal_id)
         base_code_phase_ms = (
-            acq_result.acq_code_phase_seconds * 1e3
+            handover_code_phase_ms(signal_type, signal, acq_result.acq_code_phase_seconds * 1e3)
             if override_code_phase_ms is None
             else override_code_phase_ms
         )

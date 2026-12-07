@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 import subprocess
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import h5py
@@ -277,6 +277,34 @@ def tracking_path(
     )
 
 
+def figures_dir(
+    collects_dir: str | Path,
+    experiment_name: str,
+    collect_id: str,
+    signal_type_id: str | None = None,
+    *,
+    variant: str = "",
+) -> Path:
+    """
+    Where a notebook saves the figures of one collect, and of one signal.
+
+    `<collects>/<experiment>/Figures/<collect_id>/<signal_type_id>[_<variant>]/`.
+
+    Why one folder for each signal: notebooks 01 and 02 save figures under fixed
+    names (`02b_acquisition_peak_snr_all_prns.png`, `09_position_enu.png`). One L5
+    collect carries GPS L5, BDS B2a and Galileo E5a, so without this folder the
+    run of one signal overwrote the figures of the other two. `variant` keeps a
+    BOC(6,1) comparison run (D-077) apart, as in `tracking_filename`.
+
+    With `signal_type_id=None` the result is the collect folder itself. Notebook
+    00 uses it, because its figures are about the samples, not about a signal.
+    """
+    folder = Path(collects_dir) / experiment_name / "Figures" / collect_id
+    if signal_type_id is None:
+        return folder
+    return folder / (f"{signal_type_id}_{variant}" if variant else signal_type_id)
+
+
 def save_tracking_results(
     path: str | Path,
     channels: dict,
@@ -455,6 +483,13 @@ def require_tracking_run(
     Written for notebook 02, where the alternative to checking is a traceback deep
     inside a pseudorange calculation an hour later.  Each check names the setting in
     notebook 01 that fixes it.
+
+    A channel shorter than `minimum_duration_ms` cannot decode the navigation
+    message, so it is left out of the returned run and named on stdout.  One short
+    channel (a satellite that set, or a lock lost and not regained) must not cost
+    the fix of all the others: on RRF2 one GalE1 channel of 1.7 s stopped the whole
+    notebook (D-126).  The run fails only when no channel is long enough.  The
+    `minimum_signals` check counts the channels that are kept.
     """
     run = load_tracking_results(path)
 
@@ -470,17 +505,25 @@ def require_tracking_run(
             f"configured for {signal_type_id}. Re-run notebook 01 with "
             f"SIGNAL_ID set to {signal_type_id}."
         )
+    short = {sid: r.duration_ms for sid, r in run.results.items()
+             if r.duration_ms < minimum_duration_ms}
+    if short and len(short) == len(run):
+        raise ValueError(
+            f"{path} holds only {run.shortest_duration_ms / 1000:.1f} s of tracking on "
+            f"its shortest channel, and no channel has the "
+            f"{minimum_duration_ms / 1000:.1f} s needed to decode the navigation "
+            "message. Re-run notebook 01 with a larger TRACK_DURATION_MS."
+        )
+    if short:
+        listed = ", ".join(f"{sid} ({ms / 1000:.1f} s)" for sid, ms in sorted(short.items()))
+        print(f"Left out, shorter than the {minimum_duration_ms / 1000:.1f} s needed to "
+              f"decode the navigation message: {listed}")
+        run = replace(
+            run, results={sid: r for sid, r in run.results.items() if sid not in short})
     if len(run) < minimum_signals:
         raise ValueError(
             f"{path} holds only {len(run)} tracked signal(s) but {minimum_signals} "
             "are needed for a position fix. Acquisition found too few satellites -- "
             "try a longer acquisition dwell, or a different point in the collect."
-        )
-    if run.shortest_duration_ms < minimum_duration_ms:
-        raise ValueError(
-            f"{path} holds only {run.shortest_duration_ms / 1000:.1f} s of tracking on "
-            f"its shortest channel, and {minimum_duration_ms / 1000:.1f} s are needed "
-            "to decode the navigation message. Re-run notebook 01 with a larger "
-            "TRACK_DURATION_MS."
         )
     return run
