@@ -149,3 +149,16 @@ def test_bad_config_is_refused(tmp_path, key, value, text):
 def test_the_shipped_config_is_valid():
     cfg = pt.load_config()
     assert cfg.pulse_factor == pytest.approx(13.8155, abs=1e-3)
+
+
+def test_the_shipped_1ms_config_is_valid():
+    cfg = pt.load_config(pt.REPO_ROOT / "configs" / "power_timeline_1ms.yml")
+    assert cfg.bin_s == pytest.approx(0.001)
+
+
+def test_1ms_points_hold_one_record_each(setup, tmp_path):
+    src, _, _ = setup
+    cfg = pt.load_config(make_cfg(tmp_path, bin_s=0.001))
+    files = pt.select_files(sj.scan_files(src), START, START + timedelta(seconds=2), None, None)
+    (tl,) = pt.analyse(src, files, START, START + timedelta(seconds=2), cfg)
+    assert np.median(tl.records[tl.records > 0]) == 1
