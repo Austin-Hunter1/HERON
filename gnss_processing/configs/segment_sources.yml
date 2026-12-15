@@ -63,3 +63,36 @@ sources:
     # At each RRF2 overflow (19 November), 3 records have flag 8 and wrong
     # radio times, then the time jumps 22 to 68 ms.
     drop_flagged_records: true
+
+  # SeNSe UAV recording of 2026-12-11, from Steve (D-130).  Read only.  Same
+  # recorder format as RRF2, but L1 and L2 are in one folder.  The code takes
+  # the band from the folder (band_dirs), so each band is its own source, with
+  # band_dirs "." and the band fixed in name_pattern; else each file is read
+  # twice.  Only A1 is connected on each band on this day (A2: no signal).
+  senseuav_l1: &senseuav_l1
+    root: /media/share/share/taylors6/data/2026-12-11_senseuav
+    band_dirs:
+      L1: "."
+    name_pattern: '^GPS(?P<band>L1)_(?P<freq_mhz>[0-9.]+)_(?P<rate_msps>[0-9.]+)_(?P<antenna>A[0-9]+)_(?P<date>[0-9]{8})_(?P<time>[0-9]{6})_(?P<field>[0-9]{6})_(?P<device>USRP[0-9]+)_(?P<tag>[A-Z0-9]+)$'
+    data_suffix: .sc8
+    index_suffix: .usrp
+    record_struct: "<IddB"
+    record_duration_s: 0.001
+    device_time_field: 1
+    host_time_field: 2
+    flag_field: 3
+    sample_format:
+      bit_depth: 8
+      is_complex: true
+      is_integer: true
+      is_signed: true
+      is_i_lsb: true
+    gap_tolerance_s: 1.0e-6
+    group_window_s: 60
+    tmp_subdir: tmp_join
+    drop_flagged_records: true
+  senseuav_l2:
+    <<: *senseuav_l1
+    band_dirs:
+      L2: "."
+    name_pattern: '^GPS(?P<band>L2)_(?P<freq_mhz>[0-9.]+)_(?P<rate_msps>[0-9.]+)_(?P<antenna>A[0-9]+)_(?P<date>[0-9]{8})_(?P<time>[0-9]{6})_(?P<field>[0-9]{6})_(?P<device>USRP[0-9]+)_(?P<tag>[A-Z0-9]+)$'

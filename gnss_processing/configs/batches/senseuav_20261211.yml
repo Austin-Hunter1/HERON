@@ -1,0 +1,44 @@
+# SeNSe UAV recording of 2026-12-11 (Steve, D-130): notebooks 00, 01 and 02 on
+# each channel block, to compare the C/N0 with the pod antenna of the RRF2
+# flight.  Only A1 is connected on each band on this day, so acquisition on A2
+# is expected to fail.  No notebook 03.
+#
+# L1 and L2 are in one folder, so each band is its own source
+# (configs/segment_sources.yml) and its own job.
+#
+# First look at the blocks and gaps (reads only):
+#   uv run --frozen python -m utils.segment_join gaps senseuav_l1 --date 20261211
+#   uv run --frozen python -m utils.segment_join gaps senseuav_l2 --date 20261211
+#   uv run --frozen python -m batch plan configs/batches/senseuav_20261211.yml
+# Then start it:
+#   bash scripts/start_batch.sh configs/batches/senseuav_20261211.yml
+
+batch_name: senseuav_20261211
+state_dir: null
+collects_dir: null
+
+defaults:
+  job_timeout_s: 21600        # 6 h for one channel block (12 min of samples)
+  cell_timeout_s: 7200
+  retries: 0
+  min_free_gb: 50
+
+jobs:
+  - name: senseuav_1211_l1
+    kind: segmented
+    source: senseuav_l1
+    dates: ["20261211"]
+    bands: null
+    antennas: null
+    notebooks: ["00", "01", "02"]
+    signals: null
+    args: []
+  - name: senseuav_1211_l2
+    kind: segmented
+    source: senseuav_l2
+    dates: ["20261211"]
+    bands: null
+    antennas: null
+    notebooks: ["00", "01", "02"]
+    signals: null
+    args: []

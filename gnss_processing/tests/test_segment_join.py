@@ -51,16 +51,19 @@ def write_source(tmp_path: Path, **overrides) -> Path:
 
 
 def segment(tmp_path: Path, band: str, antenna: str, hhmmss: str, radio_times: list[float],
-            *, fill: int = 1, flag: int | list[int] = 0, extra_bytes: int = 0, part: int = 0) -> None:
+            *, fill: int = 1, flag: int | list[int] = 0, extra_bytes: int = 0, part: int = 0,
+            subdir: str | None = None) -> None:
     """
     Write one segment.  `radio_times` gives the radio time of each record; an
     empty list makes an empty segment (a minute with no recording).  `part`
     adds the first bytes of a record that was not finished (a recorder stop).
     `flag` is one flag for all records, or one flag for each record.
+    `subdir` is the folder under data/ (default: the band, as in RRF2).
     """
     flags = flag if isinstance(flag, list) else [flag] * len(radio_times)
     stem = f"GPS{band}_1575.42_{RATE_MSPS}_{antenna}_20261118_{hhmmss}_000001_USRP1_GPS{band}"
-    folder = tmp_path / "data" / band.lower()
+    folder = tmp_path / "data" / (band.lower() if subdir is None else subdir)
+    folder.mkdir(parents=True, exist_ok=True)
     with open(folder / f"{stem}.usrp", "wb") as f:
         f.writelines(RECORD.pack(i, t, 1.8e9 + t, fl) for i, (t, fl) in enumerate(zip(radio_times, flags, strict=True)))
         f.write(RECORD.pack(len(radio_times), 0.0, 0.0, 0)[:part])
@@ -107,6 +110,23 @@ def test_blocks_are_cut_at_empty_files(source):
 
 def test_date_filter(source):
     assert sj.find_blocks(source, sj.scan_files(source), {"20261119"}) == []
+
+
+def test_flat_folder_with_both_bands_is_read_once_per_band(tmp_path):
+    """The 2026-12-11 SeNSe UAV data has L1 and L2 in one folder (D-130).
+    One source for each band, with band_dirs '.' and the band fixed in the
+    name pattern, must read each file once and give it the right band."""
+    for band in ("L1", "L2"):
+        segment(tmp_path, band, "A1", "160000", ms(100.0, 5), subdir="flat")
+    pattern = SOURCE_TEMPLATE["name_pattern"]
+    files = {}
+    for band in ("L1", "L2"):
+        path = write_source(tmp_path, band_dirs={band: "flat"},
+                            name_pattern=pattern.replace("L[125]", band))
+        files[band] = sj.scan_files(sj.load_source("test", path))
+    assert [f.band for f in files["L1"]] == ["L1"]
+    assert [f.band for f in files["L2"]] == ["L2"]
+    assert files["L1"][0].data_path.name.startswith("GPSL1_")
 
 
 # ---------------------------------------------------------------- join

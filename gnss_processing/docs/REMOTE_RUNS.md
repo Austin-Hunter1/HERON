@@ -211,6 +211,19 @@ uv run --frozen python -m utils.segment_join gaps rrf2 --date 20261118
 uv run --frozen python -m batch plan configs/batches/rrf2_20261118.yml
 ```
 
+### SeNSe UAV recording of 2026-12-11 (D-130)
+
+The same recorder format, but L1 and L2 are in one folder,
+`/media/share/share/taylors6/data/2026-12-11_senseuav`. So each band is its
+own source, `senseuav_l1` and `senseuav_l2`, and the batch has one job for each
+band. Only A1 is connected on each band.
+
+```bash
+uv run --frozen python -m utils.segment_join gaps senseuav_l1 --date 20261211
+uv run --frozen python -m batch plan configs/batches/senseuav_20261211.yml
+bash scripts/start_batch.sh configs/batches/senseuav_20261211.yml
+```
+
 ## 6. Copy the results to your PC (D-124)
 
 The reports and tracking files stay on the server. Copy them to your PC with:
