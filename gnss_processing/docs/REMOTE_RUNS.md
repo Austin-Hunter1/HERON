@@ -224,6 +224,11 @@ uv run --frozen python -m batch plan configs/batches/senseuav_20261211.yml
 bash scripts/start_batch.sh configs/batches/senseuav_20261211.yml
 ```
 
+The 2026-12-15 recording (OSU antenna, D-131) is in
+`/media/share/share/taylors6/data/2026-12-15_senseuav`, with the same layout.
+Its sources are `senseuav1215_l1` and `senseuav1215_l2`, and its batch is
+`configs/batches/senseuav_20261215.yml`.
+
 ## 6. Copy the results to your PC (D-124)
 
 The reports and tracking files stay on the server. Copy them to your PC with:

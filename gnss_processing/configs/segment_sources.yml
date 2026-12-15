@@ -96,3 +96,16 @@ sources:
     band_dirs:
       L2: "."
     name_pattern: '^GPS(?P<band>L2)_(?P<freq_mhz>[0-9.]+)_(?P<rate_msps>[0-9.]+)_(?P<antenna>A[0-9]+)_(?P<date>[0-9]{8})_(?P<time>[0-9]{6})_(?P<field>[0-9]{6})_(?P<device>USRP[0-9]+)_(?P<tag>[A-Z0-9]+)$'
+
+  # SeNSe UAV recording of 2026-12-15, from Steve (D-131): the OSU antenna and
+  # a new hardware layout, with much less attenuation on L2.  Same format and
+  # flat folder as 2026-12-11, so the same two-source setup.  Read only.
+  senseuav1215_l1:
+    <<: *senseuav_l1
+    root: /media/share/share/taylors6/data/2026-12-15_senseuav
+  senseuav1215_l2:
+    <<: *senseuav_l1
+    root: /media/share/share/taylors6/data/2026-12-15_senseuav
+    band_dirs:
+      L2: "."
+    name_pattern: '^GPS(?P<band>L2)_(?P<freq_mhz>[0-9.]+)_(?P<rate_msps>[0-9.]+)_(?P<antenna>A[0-9]+)_(?P<date>[0-9]{8})_(?P<time>[0-9]{6})_(?P<field>[0-9]{6})_(?P<device>USRP[0-9]+)_(?P<tag>[A-Z0-9]+)$'
