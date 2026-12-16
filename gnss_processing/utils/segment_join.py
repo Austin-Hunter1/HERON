@@ -283,10 +283,15 @@ def plan_gaps(cfg: SourceConfig, block: ChannelBlock) -> tuple[list[tuple[Segmen
     for f in block.files:
         expected = f.records * bytes_per_record
         actual = f.data_path.stat().st_size if f.data_path.exists() else -1
-        if f.part_record_bytes and actual >= expected:
-            # The end of a recorder run that stopped in the middle of a minute.
-            # The samples after the last whole record have no radio time, so
-            # the join drops them (D-119, decided by the user).
+        is_run_end = f is block.files[-1]
+        if (f.part_record_bytes and actual >= expected) or (is_run_end and actual > expected):
+            # The end of a recorder run.  The samples after the last whole index
+            # record have no radio time, so the join drops them.  In RRF2 the run
+            # stopped in the middle of a record (a part record, D-119).  In the
+            # SeNSe UAV recording of 2026-12-15 the index stopped 196 whole
+            # records before the data file did (D-132).  The user decided both.
+            # A data file that is too long in the middle of a run still stops
+            # the join: there the extra samples would move all later samples.
             dropped.append({"file": f.data_path.name, "data_bytes": actual - expected,
                             "index_bytes": f.part_record_bytes})
         elif actual != expected:

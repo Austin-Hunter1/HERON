@@ -191,8 +191,10 @@ def test_drop_flagged_records_must_be_a_bool(tmp_path):
 
 
 def test_size_mismatch_stops_the_join(tmp_path):
+    """A data file shorter than its index: records are missing, so the join stops.
+    (A data file that is too long at a run end is dropped, D-132.)"""
     cfg = sj.load_source("test", write_source(tmp_path))
-    segment(tmp_path, "L1", "A1", "160000", ms(0.0, 3), extra_bytes=5)
+    segment(tmp_path, "L1", "A1", "160000", ms(0.0, 3), extra_bytes=-5)
     block = sj.find_blocks(cfg, sj.scan_files(cfg))[0]
     with pytest.raises(sj.SegmentError, match="bytes"):
         sj.plan_gaps(cfg, block.channels[0])
@@ -236,6 +238,31 @@ def test_run_end_drops_the_part_record_and_the_samples_with_no_record(tmp_path, 
     assert manifest["dropped_at_run_end"][0]["data_bytes"] == 21
     assert manifest["dropped_at_run_end"][0]["index_bytes"] == part
     assert manifest["gaps"] == []
+
+
+def test_run_end_drops_whole_records_that_the_index_does_not_have(tmp_path):
+    """As on 2026-12-15 (D-132): the last data file is longer than its index, with no part record."""
+    cfg = sj.load_source("test", write_source(tmp_path))
+    per_ms = SAMPLES_PER_RECORD * 2
+    segment(tmp_path, "L1", "A1", "160000", ms(10.0, 4), fill=1)
+    segment(tmp_path, "L1", "A1", "160100", ms(10.004, 3), fill=2, extra_bytes=2 * per_ms)
+    block = sj.find_blocks(cfg, sj.scan_files(cfg))[0]
+    exp = sj.write_experiment(cfg, block, tmp_path / "out", only=block.channels[0].collect_id)
+    data = np.fromfile(exp / f"{block.channels[0].collect_id}.sc8", dtype=np.int8)
+    np.testing.assert_array_equal(data, np.concatenate([np.full(4 * per_ms, 1), np.full(3 * per_ms, 2)]))
+    manifest = json.loads((exp / "manifest.json").read_text(encoding="utf-8"))[0]
+    [dropped] = manifest["dropped_at_run_end"]
+    assert dropped["data_bytes"] == 2 * per_ms and dropped["index_bytes"] == 0
+
+
+def test_extra_samples_in_the_middle_of_a_run_still_stop_the_join(tmp_path):
+    """Only the last file of a run may hold samples with no index record."""
+    cfg = sj.load_source("test", write_source(tmp_path))
+    segment(tmp_path, "L1", "A1", "160000", ms(10.0, 4), extra_bytes=8)
+    segment(tmp_path, "L1", "A1", "160100", ms(10.004, 3))
+    block = sj.find_blocks(cfg, sj.scan_files(cfg))[0]
+    with pytest.raises(sj.SegmentError, match="bytes"):
+        sj.plan_gaps(cfg, block.channels[0])
 
 
 def test_short_data_file_at_a_run_end_still_stops_the_join(tmp_path):

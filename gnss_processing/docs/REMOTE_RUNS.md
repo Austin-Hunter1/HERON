@@ -228,6 +228,9 @@ The 2026-12-15 recording (OSU antenna, D-131) is in
 `/media/share/share/taylors6/data/2026-12-15_senseuav`, with the same layout.
 Its sources are `senseuav1215_l1` and `senseuav1215_l2`, and its batch is
 `configs/batches/senseuav_20261215.yml`.
+Its last L1 data files hold 196 ms more samples than their index. The join
+drops these samples and lists them under `dropped_at_run_end` in the manifest
+(D-132).
 
 ## 6. Copy the results to your PC (D-124)
 
