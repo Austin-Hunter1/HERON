@@ -289,6 +289,23 @@ def test_require_rejects_too_short_a_run(saved):
         tracking_io.require_tracking_run(path, minimum_duration_ms=60_000.0)
 
 
+def test_require_leaves_out_a_short_channel_and_names_it(saved, capsys):
+    """One short channel must not cost the fix of the others (D-126): G19 (290 ms)
+    goes, G01 (390 ms) stays, and the printout names G19."""
+    path, _ = saved
+    run = tracking_io.require_tracking_run(path, minimum_duration_ms=300.0)
+    assert run.signal_ids == ["G01"]
+    out = capsys.readouterr().out
+    assert "Left out" in out and "G19 (0.3 s)" in out and "G01" not in out
+
+
+def test_require_counts_only_the_kept_channels(saved):
+    """`minimum_signals` applies after the short channels are left out."""
+    path, _ = saved
+    with pytest.raises(ValueError, match="position fix"):
+        tracking_io.require_tracking_run(path, minimum_duration_ms=300.0, minimum_signals=2)
+
+
 # ---------------------------------------------------------------------------
 # A loaded result behaves like a tracked one
 # ---------------------------------------------------------------------------
@@ -371,3 +388,49 @@ def test_the_zero_tail_is_excluded_from_the_counts():
     headers, counts = tracking_io.epoch_duration_mode_columns({"G01": outputs})
     assert headers == ["5 ms PLL"]
     assert counts["G01"] == ["4"]
+
+
+# ----- One name for each constellation (2026-11-16) ---------------------------
+# One L5 collect carries GPS L5, BDS B2a and Galileo E5a. Their tracking files
+# and their figure folders must not share a name, or one run overwrites another.
+
+L5_BAND_SIGNALS = ("GPS_L5", "BDS_B2A", "GAL_E5A")
+
+
+def test_tracking_filenames_differ_for_each_signal_of_one_collect():
+    """The three L5-band signals of one collect get three tracking files."""
+    names = {tracking_io.tracking_filename("20261112_212202_l5_direct_332s", sig, 0.0, 330_000.0)
+             for sig in L5_BAND_SIGNALS}
+    assert len(names) == len(L5_BAND_SIGNALS)
+
+
+def test_tracking_catalog_reads_the_signal_back_from_every_name():
+    """The catalog regex returns the signal for every signal class, Galileo too."""
+    from utils import catalog
+    from utils.signal_interfaces import SIGNALS
+
+    for signal_type_id in SIGNALS:
+        name = tracking_io.tracking_filename("RX7", signal_type_id, 0.0, 60_000.0)
+        match = catalog._TRACKING_FILENAME.match(name)
+        assert match is not None, name
+        assert match["signal"] == signal_type_id
+
+
+def test_figures_dir_has_one_folder_for_each_signal(tmp_path):
+    """Notebooks 01 and 02 save fixed figure names; the folder keeps the signals apart."""
+    dirs = {tracking_io.figures_dir(tmp_path, "EXP", "COLLECT", sig) for sig in L5_BAND_SIGNALS}
+    assert len(dirs) == len(L5_BAND_SIGNALS)
+    assert tracking_io.figures_dir(tmp_path, "EXP", "COLLECT", "GPS_L5") == (
+        tmp_path / "EXP" / "Figures" / "COLLECT" / "GPS_L5")
+
+
+def test_figures_dir_without_a_signal_is_the_collect_folder(tmp_path):
+    """Notebook 00 (samples, no signal) keeps the collect folder."""
+    assert tracking_io.figures_dir(tmp_path, "EXP", "COLLECT") == tmp_path / "EXP" / "Figures" / "COLLECT"
+
+
+def test_figures_dir_keeps_a_boc_variant_apart(tmp_path):
+    """A BOC(6,1) comparison run (D-077) does not overwrite the default run's figures."""
+    base = tracking_io.figures_dir(tmp_path, "EXP", "C", "GPS_L1C")
+    wide = tracking_io.figures_dir(tmp_path, "EXP", "C", "GPS_L1C", variant="wb")
+    assert base != wide and wide.name == "GPS_L1C_wb"

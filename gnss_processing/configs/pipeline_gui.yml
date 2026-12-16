@@ -31,17 +31,19 @@ track_duration_s: null
 # Signals that each band can carry, in the order the window shows them.  The
 # names are the SIGNAL_ID classes of utils/signal_interfaces.py.
 signals:
-  L1: [GpsL1CA, BdsB1C, GpsL1C]
+  L1: [GpsL1CA, BdsB1C, GpsL1C, GalE1]
   L2: [GpsL2C]
   L5: [GpsL5, BdsB2a, GalE5a]
 
 # Signals whose checkbox is off when the window shows them.  Empty: every
-# signal of the band is on (D-084).
-signals_off_by_default: []
+# signal of the band is on (D-084).  GalE1 is off until it is checked on a
+# real collect (D-125, plan P3), so batches with `signals: null` do not add it.
+signals_off_by_default: [GalE1]
 
 # Signals that notebook 02 cannot navigate.  The pipeline runs notebook 01 for
 # them and skips notebook 02.  Empty since the merge of 2026-11-03: GpsL1C reads
-# CNAV-2 without LDPC (D-079, D-080) and GalE5a decodes F/NAV (D-081).
+# CNAV-2 without LDPC (D-079, D-080), GalE5a decodes F/NAV (D-081) and GalE1
+# decodes I/NAV (D-125, plan P4 and P5).
 navigation_unsupported: []
 
 # "Acquisition only" in the window runs notebook 01 up to this heading and does

@@ -1,0 +1,62 @@
+# RRF2 (risk-reduction flight 2), all dates: notebooks 00, 01 and 02 on each
+# logging block of each band and antenna (D-119).  No notebook 03 on RRF2 data.
+#
+# The job of rrf2_20261118.yml, with no date filter, and with GalE1 on L1.  The
+# L1 tasks run first, then the L2 tasks, each in time order.  This batch keeps its own state, so
+# a block that passed in rrf2_20261118 runs again here.  Use this file or
+# rrf2_20261118.yml, not both.
+#
+# The source files are one-minute segments.  For each task the runner joins one
+# channel block into <OUTPUTS_PATH>/tmp_join/<collect id>/, runs the notebooks on
+# it, and deletes the joined file.  The notebook results stay in OUTPUTS_PATH.
+#
+# First look at the blocks and gaps (reads only):
+#   uv run --frozen python -m utils.segment_join gaps rrf2
+#   uv run --frozen python -m batch plan configs/batches/rrf2_all.yml
+# Then start it:
+#   bash scripts/start_batch.sh configs/batches/rrf2_all.yml
+
+batch_name: rrf2_all
+state_dir: null
+collects_dir: null
+
+defaults:
+  # The longest blocks are 56 min and 200 min of samples.  The first test took
+  # 17.9 min for 285 s of GpsL1CA on the loaded server, and L1 has 3 signals.
+  # So a 200-min L1 block can need many hours per signal (user, 2026-12-02:
+  # cell 24 h, task 72 h).
+  job_timeout_s: 259200       # 72 h for one channel block
+  cell_timeout_s: 86400       # 24 h for one notebook cell (the tracking cell of notebook 01)
+  retries: 0
+  # Checked before each task, and again in the task with the size of its join.
+  min_free_gb: 50
+
+jobs:
+  # L1 and L2 are two jobs, because `signals` names the signals of one band.
+  # GalE1 is off by default in configs/pipeline_gui.yml (D-125), so the L1 job
+  # names it (user, 2026-12-03: "Also add GalE1 to RRF2").
+  - name: rrf2_l1
+    kind: segmented
+    # Source in configs/segment_sources.yml.
+    source: rrf2
+    # null: the blocks of all dates.
+    dates: null
+    bands: ["L1"]
+    antennas: null
+    notebooks: ["00", "01", "02"]
+    signals: ["GpsL1CA", "BdsB1C", "GpsL1C", "GalE1"]
+    # Extra pipeline_gui arguments, for example ["--track-duration-s", "60"].
+    args: []
+
+  # The L2 job keeps the name "rrf2" of the first version of this file, so the
+  # L2 tasks that passed keep their state and do not run again.
+  - name: rrf2
+    kind: segmented
+    source: rrf2
+    dates: null
+    bands: ["L2"]
+    antennas: null
+    notebooks: ["00", "01", "02"]
+    # null: the band's signals that are on in configs/pipeline_gui.yml (GpsL2C).
+    signals: null
+    args: []

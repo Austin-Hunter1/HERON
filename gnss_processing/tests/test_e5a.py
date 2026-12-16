@@ -7,8 +7,10 @@ each.  So these tests follow `test_b2a.py`.  What differs, and what is looked at
 
 * the data overlay CS20_1 (20 chips) is exactly one 20 ms symbol, so coherent integration stops
   at 20 ms (B2a: 5 ms);
-* the pilot overlay is 100 ms, as for B2a, and acquisition does not fold it in;
-* E5a acquires only modulo 1 ms, so the symbol edge can sit anywhere on the 20 ms code phase
+* the pilot overlay is 100 ms, as for B2a.  Acquisition uses the data component E5aI with
+  CS20 folded in (D-109): a 20 ms replica in 5 ms blocks, as GPS L5;
+* the 20 ms replica is shorter than the 100 ms overlay counter, so tracking uses only the
+  code phase modulo 1 ms, and the symbol edge can sit anywhere on the 20 ms code phase
   lattice (B2a: 5 ms).  The symbol-grid sweep here is 0 to 19 ms.
 
 All numbers come from the ICD notes and `utils.gal_e5a`.
@@ -85,11 +87,17 @@ def test_components_follow_the_icd_structure(definition):
     assert data.power_weight == pilot.power_weight  # equal power
 
 
-def test_acquisition_policy_uses_the_pilot_without_the_overlay(definition):
+def test_acquisition_policy_uses_the_data_component_with_cs20(definition):
+    """D-109: E5aI x CS20, a 20 ms replica; the 100 ms overlay phase is still left to tracking."""
     policy = ACQUISITION_POLICIES["GAL_E5A"]
-    assert policy.component_name == "E5aQ" and policy.include_overlay is False
+    assert policy.component_name == "E5aI" and policy.include_overlay is True
     assert policy.ambiguous_component is None
-    assert len(acquisition_code(GalE5a, definition)) == 10230
+    code = acquisition_code(GalE5a, definition)
+    assert len(code) == 20 * 10230
+    # Each 1 ms period is the primary code times one CS20 chip.
+    primary, cs20 = gal_e5a.generate_data_code(PRN), gal_e5a.data_secondary_code()
+    for k in (0, 7, 19):
+        assert np.array_equal(code[k * 10230:(k + 1) * 10230], primary * cs20[k])
     assert acquisition_resolves_overlay_phase(GalE5a, definition) is False
 
 
@@ -160,8 +168,10 @@ def test_the_data_symbol_is_one_pass_of_cs20():
 # --------------------------------------------------------------------------
 
 def _acquisition_config(fine=None):
+    """The notebook 01 settings of D-109: 20 ms replica, 5 ms blocks, 4 blocks."""
     return bpsk_acquisition.AcquisitionConfiguration(
-        coherent_duration_replica_ms=1, num_blocks=10, sample_rate=SAMP_RATE,
+        coherent_duration_replica_ms=20, coherent_duration_sample_ms=5, num_blocks=4,
+        sample_rate=SAMP_RATE,
         min_search_doppler_hz=-5000.0, max_search_doppler_hz=5000.0, fine_search=fine,
     )
 
@@ -185,7 +195,9 @@ def _acquire(doppler_hz, code_phase_ms, prn=PRN, noise_sigma=3.0, seed=0, config
 def test_acquisition_detects_and_locates_the_signal():
     result = _acquire(1234.0, 0.31)
     assert result.signal_detected
-    assert result.acq_code_phase_seconds * 1e3 == pytest.approx(0.31, abs=2e-3 / SAMP_RATE * 1e3 + 1e-6)
+    # Tracking uses the code phase modulo one 1 ms primary period (D-109).
+    found_ms = (result.acq_code_phase_seconds * 1e3) % 1.0
+    assert found_ms == pytest.approx(0.31, abs=2e-3 / SAMP_RATE * 1e3 + 1e-6)
     assert result.acq_doppler_hz == pytest.approx(1234.0, abs=250.0)
 
 
@@ -208,6 +220,30 @@ def test_acquisition_rejects_an_absent_satellite():
     absent = _acquire(0.0, 0.0, prn=11, config=config, samples=samples)
     assert present.signal_detected and not absent.signal_detected
     assert present.normalized_peak_value > 5 * absent.normalized_peak_value
+
+
+@pytest.mark.parametrize("symbol_phase_periods", [0, 3, 10, 19])
+def test_acquisition_finds_the_code_phase_whatever_the_symbol_phase(symbol_phase_periods):
+    """
+    A symbol edge (a possible data flip) can sit anywhere in the 20 ms replica.  The CS20 index
+    may then come out wrong (the L5 I x NH10 effect), but the code phase modulo 1 ms and the
+    Doppler, which are all that tracking takes, must still be right.
+    """
+    definitions = build_signals(GalE5a, prns=[PRN])
+    config = _acquisition_config(bpsk_acquisition.FineSearchParameters())
+    samples = synthetic.generate_e5a_samples(
+        prn=PRN, start_sec=0.0, duration_sec=config.acq_total_duration_ms * 1e-3,
+        samp_rate=SAMP_RATE, doppler_hz=-1500.0, code_phase_ms=0.62, noise_sigma=3.0,
+        symbol_phase_periods=symbol_phase_periods, rng=np.random.default_rng(11))
+    result = bpsk_acquisition.run_acquisition(
+        sample_block=samples, sample_block_uptime_epoch_ms=0.0, acq_config=config,
+        code_parameters=build_acquisition_code_params(GalE5a, definitions),
+        prob_false_alarm_total=1e-6, noise_var_method="abscorrvar",
+    )[SIGNAL_ID]
+    assert result.signal_detected
+    found = (result.acq_code_phase_seconds * 1e3) % 1.0
+    assert min(abs(found - 0.62), 1.0 - abs(found - 0.62)) < 0.01
+    assert result.acq_doppler_hz == pytest.approx(-1500.0, abs=50.0)
 
 
 # --------------------------------------------------------------------------
@@ -372,3 +408,30 @@ def test_symbol_and_band_tables_describe_e5a():
     carrier = TRACKING_POLICIES["GAL_E5A"].discriminator_policy.carrier_component
     assert symbols.DATA_IN_QUADRATURE["GAL_E5A"] is (signal.code_set.components[carrier].branch != data_component.branch)
     assert observables.BAND_FREQ_HZ["GAL_E5A"] == GalE5a.carrier_freq_hz
+
+
+def test_handover_keeps_only_the_code_phase_within_one_period(definition):
+    """D-109: an E5aI x CS20 phase of 13.31 ms starts tracking at 0.31 ms; L5 is unchanged."""
+    from utils.signal_interfaces import GpsL5, handover_code_phase_ms
+
+    assert handover_code_phase_ms(GalE5a, definition, 13.31) == pytest.approx(0.31)
+    l5 = build_signals(GpsL5, prns=[1])["G01"]
+    assert handover_code_phase_ms(GpsL5, l5, 13.31) == pytest.approx(13.31)
+
+
+def test_reacquisition_measures_a_gap_only_modulo_one_period(definition):
+    """
+    D-110 follow-up: E5a re-acquires on the 20 ms E5aI x CS20 replica, whose whole-ms
+    index is not trusted, so a tracking gap is measured modulo 1 ms.  Before, a short
+    loss of lock was read as a -2 ms gap (600 km on every earlier epoch).
+    """
+    from utils.signal_interfaces import GpsL5, reacquisition_ambiguity_ms
+
+    assert reacquisition_ambiguity_ms(GalE5a, definition, 20.0) == 1.0
+    l5 = build_signals(GpsL5, prns=[1])["G01"]
+    assert reacquisition_ambiguity_ms(GpsL5, l5, 20.0) == 20.0
+    # The supervisor's wrap: a re-acquired phase 2 ms (one wrong CS20 index) past the
+    # prediction is a gap of 0 ms, not -2 or +2.
+    acquired, predicted, amb = 7.31 + 2.0, 1234.31, reacquisition_ambiguity_ms(GalE5a, definition, 20.0)
+    gap = (acquired - predicted + amb / 2) % amb - amb / 2
+    assert gap == pytest.approx(0.0, abs=1e-9)

@@ -360,3 +360,11 @@ def test_one_subframe_2_gives_an_ephemeris_with_the_orbit_and_the_clock():
     # The orbit must evaluate: radius from the Earth's centre is near the GPS A_REF.
     state = eph.orbit_state(7200.0)
     assert 2.0e7 < float(np.linalg.norm(state.position_ecef_m)) < 3.0e7
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_a_constant_block_is_refused_though_it_passes_the_crc(sign):
+    """All zeros (or all ones, flipped) pass CRC-24Q with seed 0; a stream with no sign change is not data."""
+    symbols = np.full(cnav2.SUBFRAME_2_BITS, sign)
+    assert prim.crc24q_check(np.zeros(cnav2.SUBFRAME_2_BITS, dtype=np.uint8))
+    assert cnav2.read_subframe(symbols, cnav2.SUBFRAME_2_BITS) is None

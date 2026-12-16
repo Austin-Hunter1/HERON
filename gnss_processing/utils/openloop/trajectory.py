@@ -177,6 +177,93 @@ def read_rtklib_pos(path: str | Path, reference_point: str = "ARP_rover") -> Tra
     return Trajectory(times, pos, vel, sig, quality, reference_point, f"rtklib:{path.name}")
 
 
+# ArduPilot GPS.Status (GPS_FIX_TYPE): 3 3D, 4 DGPS, 5 RTK float, 6 RTK fixed.
+ARDUPILOT_QUALITY = {3: "single", 4: "dgps", 5: "float", 6: "fix"}
+ARDUPILOT_HEIGHTS = {"alt_minus_und", "alt_is_ellipsoidal"}
+
+
+def _read_csv_columns(path: Path, names: tuple[str, ...]) -> dict[str, np.ndarray]:
+    """The named columns of a CSV export (one header line) as float arrays."""
+    import csv
+
+    with open(path, newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    if not rows:
+        raise ValueError(f"{path}: no rows")
+    missing = [n for n in names if n not in rows[0]]
+    if missing:
+        raise ValueError(f"{path}: missing columns {missing}")
+    return {n: np.array([float(r[n]) for r in rows]) for n in names}
+
+
+def read_ardupilot_gps_csv(
+    gps_csv: str | Path,
+    *,
+    height: str,
+    gpa_csv: str | Path | None = None,
+    base_true_geo: tuple[float, float, float] | None = None,
+    base_used_geo: tuple[float, float, float] | None = None,
+    reference_point: str = "rover",
+    instance: int = 0,
+) -> Trajectory:
+    """
+    Read the ArduPilot `GPS` messages (CSV export, one row per fix) as a trajectory (D-111).
+
+    Time: `GWk` and `GMS` are the GPS week and milliseconds of the fix, so the times are
+    GPS time with no leap seconds and no boot-time tie.  Position: `Lat`, `Lng` and a
+    height chosen by `height`:
+
+    - "alt_minus_und": ellipsoidal height = `GPS.Alt` - `GPA.Und` (needs `gpa_csv`, joined
+      on `time_s`).  Checked on 2026-11-16 with the Here3 on the launch pad: 1590.06 -
+      21.33 = 1568.73 m against 1568.79 m for the CSRS-PPP base antenna next to it.
+    - "alt_is_ellipsoidal": `GPS.Alt` is already ellipsoidal.
+
+    RTK base shift: an RTK rover position is relative to the base position the base sent
+    (RTCM 1005).  When that position is not the true one, every rover position is wrong by
+    the same vector, so it is moved by ECEF(`base_true_geo`) - ECEF(`base_used_geo`)
+    (degrees, degrees, metres ellipsoidal).  Give both or neither.
+
+    The velocity is left to the spline (`Trajectory.interpolate`): the log's speed and
+    course are 2-D and the vertical speed sign differs between firmware versions.
+    """
+    gps_csv = Path(gps_csv)
+    gps = _read_csv_columns(gps_csv, ("time_s", "I", "Status", "GMS", "GWk", "Lat", "Lng", "Alt"))
+    keep = (gps["I"] == instance) & (gps["GWk"] > 0)
+    if not keep.any():
+        raise ValueError(f"{gps_csv}: no fixes with a GPS week for instance {instance}")
+    gps = {k: v[keep] for k, v in gps.items()}
+
+    if height not in ARDUPILOT_HEIGHTS:
+        raise ValueError(f"height = {height!r}; allowed: {sorted(ARDUPILOT_HEIGHTS)}")
+    h = gps["Alt"].copy()
+    if height == "alt_minus_und":
+        if gpa_csv is None:
+            raise ValueError("height = 'alt_minus_und' needs gpa_csv (the GPA messages)")
+        gpa = _read_csv_columns(Path(gpa_csv), ("time_s", "I", "Und"))
+        sel = gpa["I"] == instance
+        und = np.interp(gps["time_s"], gpa["time_s"][sel], gpa["Und"][sel])
+        h = h - und
+
+    times = gps["GWk"] * 604800.0 + gps["GMS"] * 1e-3
+    order = np.argsort(times, kind="stable")
+    times, unique = np.unique(times[order], return_index=True)
+    idx = order[unique]
+    pos = frames.geodetic_to_ecef(np.deg2rad(gps["Lat"][idx]), np.deg2rad(gps["Lng"][idx]), h[idx])
+
+    if (base_true_geo is None) != (base_used_geo is None):
+        raise ValueError("give both base_true_geo and base_used_geo, or neither")
+    shift = np.zeros(3)
+    if base_true_geo is not None:
+        shift = (frames.geodetic_to_ecef(*np.deg2rad(base_true_geo[:2]), base_true_geo[2])
+                 - frames.geodetic_to_ecef(*np.deg2rad(base_used_geo[:2]), base_used_geo[2]))
+        pos = pos + shift
+
+    quality = np.array([ARDUPILOT_QUALITY.get(int(s), str(int(s))) for s in gps["Status"][idx]])
+    return Trajectory(times, pos, None, None, quality, reference_point,
+                      f"ardupilot:{gps_csv.name} ({height}, base shift {np.linalg.norm(shift):.2f} m)",
+                      {"base_shift_ecef_m": shift})
+
+
 TRAJECTORY_READERS = {
     "rtklib_pos": read_rtklib_pos,
 }

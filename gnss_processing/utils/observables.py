@@ -37,6 +37,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from . import time_systems
+from .nav import inav
 from .nav.ephemeris import (
     SPEED_OF_LIGHT,
     BdsEphemeris,
@@ -60,6 +61,7 @@ BAND_FREQ_HZ: dict[str, float] = {
     "BDS_B2A": L5_FREQ_HZ,
     "BDS_B1C": L1_FREQ_HZ,
     "GAL_E5A": L5_FREQ_HZ,
+    "GAL_E1": L1_FREQ_HZ,
 }
 
 # A rough transit time, used only to place the nominal receiver clock so that
@@ -217,6 +219,45 @@ def anchor_from_fnav(stream, page, sat_id: str) -> TimeAnchor:
         code_phase_ms=float(stream.code_phase_ms[page.symbol_index]),
         week=int(page.fields["wn"]) + 1024,
         source=f"F/NAV page 1, TOW {int(page.fields['tow'])}",
+        time_system="GPST",
+    )
+
+
+def inav_anchor_symbol_index(page) -> int:
+    """
+    The index in the E1-B stream of the symbol that the TOW of an I/NAV page names.
+
+    `page.symbol_index` is the first sync symbol of the even page part.  The ICD ties the
+    TOW to one instant of the page; `inav.TOW_REFERENCE_OFFSET_SYMBOLS` says how many
+    symbols that instant is after `page.symbol_index`.  The decoder owns this constant,
+    because it is the decoder that knows where its pages start.
+    """
+    return int(page.symbol_index) + int(inav.TOW_REFERENCE_OFFSET_SYMBOLS)
+
+
+def anchor_from_inav(stream, page, sat_id: str) -> TimeAnchor:
+    """
+    Build a `TimeAnchor` from a decoded I/NAV page with the GST and the stream it came from.
+
+    Only word types 0 and 5 carry the whole GST (WN and TOW), so only they can anchor.  The
+    TOW names the symbol at `inav_anchor_symbol_index(page)`, and the code phase there is
+    a direct lookup.  As for F/NAV, Galileo System Time is taken as GPS time (they differ
+    by nanoseconds), and the GPS week is the GST week plus 1024 (`inav.GST_WEEK_TO_GPS_WEEK`).
+    """
+    if "tow" not in page.fields or "wn" not in page.fields:
+        raise ValueError(f"word type {page.word_type} carries no WN and TOW; use a word 0 or 5")
+    index = inav_anchor_symbol_index(page)
+    if index >= len(stream.code_phase_ms):
+        raise ValueError(
+            f"page TOW at symbol {index} is past the end of a "
+            f"{len(stream.code_phase_ms)}-symbol stream"
+        )
+    return TimeAnchor(
+        sat_id=sat_id,
+        tow_s=float(page.fields["tow"]),
+        code_phase_ms=float(stream.code_phase_ms[index]),
+        week=int(page.fields["wn"]) + inav.GST_WEEK_TO_GPS_WEEK,
+        source=f"I/NAV word {page.word_type}, TOW {int(page.fields['tow'])}",
         time_system="GPST",
     )
 
@@ -675,10 +716,18 @@ def signal_group_delay_s(ephemeris: Ephemeris, signal_type_id: str) -> float:
             )
         return ephemeris.group_delay_s(pilot_component)
     if isinstance(ephemeris, GalEphemeris):
-        # Galileo states one group delay, BGD(E1,E5a); the E5a user scales it (ICD 5.1.5).
-        if signal_type_id != "GAL_E5A":
-            raise ValueError(f"a Galileo F/NAV ephemeris has a group delay for E5a only, not {signal_type_id!r}")
-        return ephemeris.group_delay_s()
+        # Each Galileo message states the BGD for its own clock pair (ICD 5.1.5): F/NAV the
+        # (E1,E5a) pair, which the E5a user scales by (f_E1/f_E5a)^2; I/NAV the (E1,E5b) pair,
+        # which the E1 user removes unscaled.  The ephemeris itself refuses a signal that its
+        # message's clock pair does not serve, so an I/NAV clock never corrects E5a here.
+        if signal_type_id == "GAL_E5A":
+            return ephemeris.group_delay_s()
+        if signal_type_id == "GAL_E1":
+            return ephemeris.group_delay_e1_s()
+        raise ValueError(
+            f"a Galileo ephemeris has a group delay here for E5a only (F/NAV) or E1 (I/NAV), "
+            f"not {signal_type_id!r}"
+        )
     tgd = ephemeris.tgd
     isc = 0.0
     if isinstance(ephemeris, CnavEphemeris):

@@ -438,7 +438,11 @@ class ChannelSupervisor:
         predicted_ms = self.predicted_code_phase_ms(
             samples_start_uptime_ms, signal_type.carrier_freq_hz
         )
-        ambiguity_ms = result.code_phase_ambiguity_ms
+        # One primary period for a signal whose acquired overlay index is not
+        # trusted (E5a, D-109/D-110); the acquisition's own ambiguity otherwise.
+        ambiguity_ms = signal_interfaces.reacquisition_ambiguity_ms(
+            signal_type, signal, result.code_phase_ambiguity_ms
+        )
         implied_gap_ms = (
             (result.acq_code_phase_ms - predicted_ms + ambiguity_ms / 2) % ambiguity_ms
             - ambiguity_ms / 2

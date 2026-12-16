@@ -8,7 +8,7 @@ authors = [
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "gnss-tools @ ./submodules/gnss-tools",
+    "gnss-tools",
     "h5py (>=3.15.1,<4.0.0)",
     "pyyaml (>=6.0.3,<7.0.0)",
     "tqdm (>=4.67.3,<5.0.0)",
@@ -17,6 +17,21 @@ dependencies = [
     "dotenv (>=0.9.9,<0.10.0)",
     "pyproj>=3.6",
 ]
+
+# Groups for `uv sync` in a standalone clone (D-117), for example on a lab
+# computer.  "run" has what scripts/run_notebook.py and the batch runner need to
+# execute the notebooks headless; "test" has the test runner.
+[dependency-groups]
+run = ["nbconvert>=7.16", "ipykernel>=6.29"]
+test = ["pytest>=8.4"]
+
+[tool.uv]
+default-groups = ["run", "test"]
+
+# A relative path here keeps uv.lock free of the absolute path of one computer,
+# so the same lock file works on the development PC and on the lab servers.
+[tool.uv.sources]
+gnss-tools = { path = "submodules/gnss-tools" }
 
 [tool.poetry]
 packages = [{include = "utils"}]

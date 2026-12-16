@@ -294,17 +294,29 @@ class LnavEphemeris:
 @dataclass(frozen=True)
 class GalEphemeris(LnavEphemeris):
     """
-    Galileo ephemeris from F/NAV (E5a) -- the same Keplerian algorithm as GPS LNAV with
-    Galileo's own constants.
+    Galileo ephemeris from F/NAV (E5a) or I/NAV (E1-B) -- the same Keplerian algorithm as
+    GPS LNAV with Galileo's own constants.
 
     Galileo System Time runs with GPS time, so time arguments are GPST seconds of the
-    week and `week` is the GPS week.  The clock is that of the (E1,E5a) pair; a
-    single-frequency E5a user removes `GAL_E5A_BGD_FACTOR * bgd_e1e5a` from it (ICD 5.1.5),
-    which `group_delay_s` states with the sign a caller adds.
+    week and `week` is the GPS week.
+
+    The clock polynomial belongs to one frequency pair, and the message tells which
+    (ICD Table 71 and Table 73).  `nav_message` records it, because the group delay
+    that is correct for one pair is wrong for the other:
+
+      * "FNAV": the (E1,E5a) clock.  A single-frequency E5a user removes
+        `GAL_E5A_BGD_FACTOR * bgd_e1e5a` from it (ICD 5.1.5); `group_delay_s` gives
+        that term with the sign a caller adds.
+      * "INAV": the (E1,E5b) clock.  A single-frequency E1 user removes
+        `bgd_e1e5b` from it (ICD 5.1.5, Eq. 18); `group_delay_e1_s` gives that term.
+        I/NAV also broadcasts BGD(E1,E5a) (word 5), and it is kept in `bgd_e1e5a`, but
+        the ICD gives no single-frequency E5a service from the (E1,E5b) clock.
     """
 
     bgd_e1e5a: float = 0.0
     data_valid: bool = True
+    bgd_e1e5b: float = 0.0
+    nav_message: str = "FNAV"
 
     def orbit_state(self, t_gps_sec: float) -> OrbitState:
         tk = _wrap_time_from_epoch(t_gps_sec - self.toe)
@@ -337,8 +349,35 @@ class GalEphemeris(LnavEphemeris):
         )
 
     def group_delay_s(self) -> float:
-        """The E5a term to add to the clock: ``-(f_E1/f_E5a)^2 * BGD(E1,E5a)``."""
+        """
+        The E5a term to add to the clock: ``-(f_E1/f_E5a)^2 * BGD(E1,E5a)``.
+
+        Only an F/NAV clock is the (E1,E5a) clock this term corrects.  On an I/NAV
+        ephemeris the result would look correct and be wrong by the E1-E5b group
+        delay, so the call is refused.
+        """
+        if self.nav_message != "FNAV":
+            raise ValueError(
+                f"{self.sat_id}: group_delay_s is the E5a term of the F/NAV (E1,E5a) clock; "
+                f"this ephemeris is from {self.nav_message} (use group_delay_e1_s for E1)"
+            )
         return -GAL_E5A_BGD_FACTOR * self.bgd_e1e5a
+
+    def group_delay_e1_s(self) -> float:
+        """
+        The E1 term to add to the clock: ``-BGD(E1,E5b)``.
+
+        ICD 5.1.5 (Eq. 18): dt_SV(E1) = dt_SV(E1,E5b) - BGD(E1,E5b).  The sign is that
+        of `group_delay_s`: the caller adds the result to the clock correction.  Only
+        the I/NAV clock is the (E1,E5b) clock, so the call is refused on an F/NAV
+        ephemeris, whose BGD(E1,E5b) is not broadcast and stays zero.
+        """
+        if self.nav_message != "INAV":
+            raise ValueError(
+                f"{self.sat_id}: group_delay_e1_s needs the I/NAV (E1,E5b) clock and "
+                f"BGD(E1,E5b); this ephemeris is from {self.nav_message}"
+            )
+        return -self.bgd_e1e5b
 
 
 @dataclass(frozen=True)

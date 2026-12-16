@@ -35,6 +35,8 @@ from utils.openloop import (
 )
 from utils.signal_interfaces import GpsL1CA, GpsL5
 
+C = frames.SPEED_OF_LIGHT
+
 FS_L1 = 4e6
 
 
@@ -50,7 +52,7 @@ def _setup(signal, world, *, fs, duration, solver="image_plane", **kwargs):
 
     surf = surface.Surface(surface.NoGeoid(), world.surface_h_ell_m)
     geo = model.compute_geometry(sat_id="G05", provider=prov, rx_tracks=rx, surface=surf,
-                                 timebase=timebase.TimeBase(0.0, 0.0),
+                                 timebase=world.timebase(),
                                  uptime_ms=np.arange(0.0, duration * 1e3 + 1, 20.0),
                                  solver=solver)
     m = model.ReflectionModel(ref, geo, signal.carrier_freq_hz)
@@ -173,13 +175,44 @@ def test_receiver_clock_cancels_in_mode_a():
     sig = GpsL1CA(7)
     results = []
     for drift in (0.0, 0.45):
-        world = synthetic.SyntheticWorld(clock_drift_ppm=drift)
+        world = synthetic.SyntheticWorld(receiver_clock_drift_ppm=drift)
         _, nad, truth, ref, m = _setup(sig, world, fs=FS_L1, duration=0.3)
         ol = correlator.run_open_loop(nad, samp_rate=FS_L1, start_uptime_ms=0.0, signal=sig,
                                       model=m, lags_chips=np.array([0.0]))
         z = phase.wipe(ol, sig, ref, 0)[:, 0, 0]
         results.append(np.angle(np.mean(z)))
     assert results[0] == pytest.approx(results[1], abs=0.02)
+
+
+def _pseudorange_m(truth):
+    """c (T - eta): receive stamp minus the code's transmit time (D-105)."""
+    eta_s = (truth.direct_code_phase_ms - 0.4) * 1e-3   # 0.4 ms = generate_pair start value
+    return C * (truth.t_s - eta_s)
+
+
+def test_synthetic_receiver_clock_lengthens_the_pseudorange():
+    """D-105: dt_rx = T - t > 0 makes the code LATER; pseudorange = range + c dt_rx."""
+    world = synthetic.SyntheticWorld(receiver_clock_offset_s=3.0e-4, receiver_clock_drift_ppm=0.0)
+    sig = GpsL1CA(5)
+    _, _, truth = synthetic.generate_pair(sig, world, samp_rate=FS_L1, duration_s=0.02)
+    np.testing.assert_allclose(_pseudorange_m(truth), truth.direct_path_m + C * 3.0e-4, atol=1e-5)
+    lam = C / sig.carrier_freq_hz
+    np.testing.assert_allclose(truth.direct_carrier_cycles,
+                               -truth.direct_path_m / lam - sig.carrier_freq_hz * 3.0e-4, atol=1e-6)
+
+
+def test_synthetic_satellite_clock_is_not_in_the_range():
+    """D-105: dt_tx > 0 makes the code EARLIER; + c dt_sv gives the geometric range back."""
+    world = synthetic.SyntheticWorld(receiver_clock_offset_s=0.0, receiver_clock_drift_ppm=0.0,
+                                     sat_clock_offset_s=-1.5e-4, sat_clock_drift_ppm=0.01)
+    sig = GpsL1CA(5)
+    _, _, truth = synthetic.generate_pair(sig, world, samp_rate=FS_L1, duration_s=0.02)
+    corrected = _pseudorange_m(truth) + C * truth.sat_clock_s
+    np.testing.assert_allclose(corrected, truth.direct_path_m, atol=1e-5)
+    lam = C / sig.carrier_freq_hz
+    np.testing.assert_allclose(truth.direct_carrier_cycles,
+                               -truth.direct_path_m / lam + sig.carrier_freq_hz * truth.sat_clock_s,
+                               atol=1e-6)
 
 
 # ---------------------------------------------------------------- T-1 for L5 and overlay
@@ -241,6 +274,41 @@ def test_early_late_peak_lag_is_exact_between_lags(shape):
         j = int(np.argmax(amp))
         est = acquisition.early_late_peak_lag(lags, amp, j, 0.5)
         assert est == pytest.approx(true, abs=2e-3), (shape, true, est)
+
+
+def test_peak_fit_uses_the_local_step_with_noise_lags_in_front():
+    """
+    The ARGO case (2026-11-10): noise lags at 1 chip in front of search lags at
+    0.1 chip. The fit took the step from the first two lags (1.0) and gave lags
+    ten times too large. Both fits must equal the fit on the search lags alone.
+    """
+    search = np.round(np.arange(-3.0, 3.0001, 0.1), 3)
+    both = np.concatenate([[-12.0, -11.0, -10.0, -9.0, -8.0], search])
+    fine = np.arange(-15.0, 5.0, 0.001)
+    true = -0.037
+    tri = np.maximum(1.0 - np.abs(fine - true), 0.0) + 0.02
+    amp_s, amp_b = np.interp(search, fine, tri), np.interp(both, fine, tri)
+    j_s, j_b = int(np.argmax(amp_s)), int(np.argmax(amp_b))
+    assert acquisition.parabola_peak_lag(both, amp_b ** 2, j_b) == pytest.approx(
+        acquisition.parabola_peak_lag(search, amp_s ** 2, j_s), abs=1e-12)
+    assert acquisition.early_late_peak_lag(both, amp_b, j_b, 0.5) == pytest.approx(
+        acquisition.early_late_peak_lag(search, amp_s, j_s, 0.5), abs=1e-12)
+    assert abs(acquisition.parabola_peak_lag(both, amp_b ** 2, j_b) - true) < 0.01
+
+
+def test_peak_fit_at_a_grid_junction_returns_the_grid_lag():
+    lags = np.array([-9.0, -8.0, -3.0, -2.9, -2.8])
+    power = np.array([0.1, 0.2, 1.0, 0.9, 0.5])  # the peak sits where the two grids meet
+    assert acquisition.parabola_peak_lag(lags, power, 2) == -3.0
+    assert acquisition.early_late_peak_lag(lags, np.sqrt(power), 2, 0.05) == -3.0
+
+
+def test_peak_fit_rejects_unsorted_lags():
+    lags = np.array([0.0, -0.1, 0.1])
+    with pytest.raises(ValueError, match="increase strictly"):
+        acquisition.parabola_peak_lag(lags, np.array([0.5, 1.0, 0.5]), 1)
+    with pytest.raises(ValueError, match="increase strictly"):
+        acquisition.early_late_peak_lag(lags, np.array([0.5, 1.0, 0.5]), 1, 0.05)
 
 
 def test_ddm_no_false_detection_on_noise():
@@ -361,7 +429,7 @@ def test_leakage_beta_recovered_when_interferometric_phase_turns():
                                     model=m, lags_chips=lags)
     zn = phase.wipe(ol_n, sig, ref, 0)[:, 0, 0]
     zz = phase.wipe(ol_z, sig, ref, 0)[:, 0, 0]
-    est = leakage.estimate_beta(zn, zz, ol_n.uptime_ms, ol_n.model_excess_m,
+    est = leakage.estimate_beta(zn, zz, ol_n.uptime_ms, ol_n.model_excess_phase,
                                 frames.SPEED_OF_LIGHT / sig.carrier_freq_hz, window=780)
     assert np.all(est.separable)
     # The reflection leaks into the estimate by about (A_r / A_z) * diversity (concern C-9).
@@ -620,17 +688,52 @@ def test_ionex_constant_map_gives_single_layer_delay():
 # ---------------------------------------------------------------- Phase 6: Mode B, precise
 
 def test_mode_b_absolute_code_phase_agrees_with_mode_a():
+    """
+    D-105: with both clocks drifting, Mode A minus Mode B is a constant.
+
+    Mode B takes the receiver clock only through TimeBase.gpst. The older form added
+    dt_rx a second time, which leaves a slope of the drift: 0.45 ppm x 0.3 s =
+    1.35e-4 ms here, far above the 1e-6 ms limit.
+    """
+    sig = GpsL1CA(5)
+    world = synthetic.SyntheticWorld(receiver_clock_drift_ppm=0.45, sat_clock_offset_s=-2.0e-4,
+                                     sat_clock_drift_ppm=0.02)
+    _, _, truth, _, m = _setup(sig, world, fs=FS_L1, duration=0.3)
+    prov = sat_states.TrackProvider(world.sat_ecef, clock=world.sat_clock_s)
+    mode_b = model.absolute_code_phase_ms(m.geometry, world.timebase(), prov, "G05")
+    mode_a = m.code_phase_ms(m.geometry.uptime_ms)
+    assert np.ptp(mode_a - mode_b) < 1e-6
+    # And against the generator's own truth (reflected code phase on the stamp grid).
+    truth_b = np.interp(m.geometry.uptime_ms, truth.t_s * 1e3, truth.reflected_code_phase_ms)
+    assert np.ptp(truth_b - mode_b) < 1e-6
+
+
+def test_mode_b_rejects_a_timebase_that_does_not_match_the_geometry():
     sig = GpsL1CA(5)
     world = synthetic.SyntheticWorld()
-    _, _, truth, ref, m = _setup(sig, world, fs=FS_L1, duration=0.3)
-    tbase = timebase.TimeBase(0.0, 0.0, world.clock_drift_ppm * 1e-6, world.clock_offset_s)
+    _, _, _, _, m = _setup(sig, world, fs=FS_L1, duration=0.1)
     prov = sat_states.TrackProvider(world.sat_ecef)
-    mode_b = model.absolute_code_phase_ms(m.geometry, tbase, prov, "G05")
-    mode_a = m.code_phase_ms(m.geometry.uptime_ms)
-    diff = mode_a - mode_b
-    # The receiver clock drift (0.3 ppm) changes Mode B's time base by 0.3 ppm of
-    # 0.3 s; the remaining difference is the constant start value.
-    assert np.ptp(diff) < 1e-6
+    wrong = timebase.TimeBase(0.0, 1.0)
+    with pytest.raises(ValueError, match="does not match"):
+        model.absolute_code_phase_ms(m.geometry, wrong, prov, "G05")
+
+
+def test_excess_ionosphere_delays_the_code_and_advances_the_carrier():
+    """D-105: an excess ionosphere I gives -I/c on the code and +I/lambda on the carrier."""
+    from dataclasses import replace
+
+    sig = GpsL1CA(5)
+    world = synthetic.SyntheticWorld()
+    _, _, _, _, m = _setup(sig, world, fs=FS_L1, duration=0.1)
+    iono_m = 0.7
+    geo_i = replace(m.geometry, excess_iono_m=np.full_like(m.geometry.excess_iono_m, iono_m))
+    m_i = model.ReflectionModel(m.direct, geo_i, sig.carrier_freq_hz)
+    u = m.geometry.uptime_ms[2:-2]
+    np.testing.assert_allclose(m_i.code_phase_ms(u) - m.code_phase_ms(u), -1e3 * iono_m / C, atol=1e-12)
+    lam = C / sig.carrier_freq_hz
+    np.testing.assert_allclose(m_i.carrier_cycles(u) - m.carrier_cycles(u), +iono_m / lam, atol=1e-9)
+    np.testing.assert_allclose(m_i.doppler_hz(u), m.doppler_hz(u), atol=1e-9)
+    np.testing.assert_allclose(geo_i.excess_group_m - geo_i.excess_phase_m, 2 * iono_m)
 
 
 def test_precise_provider_lagrange_reproduces_a_smooth_orbit():
@@ -690,8 +793,17 @@ def test_openloop_io_roundtrip(tmp_path):
                      products={"G05": {"cn0_dbhz": np.array([45.0])}})
     runs, products, prov = olio.load(path)
     np.testing.assert_array_equal(runs["G05"]["waveforms"], ol.waveforms)
+    np.testing.assert_array_equal(runs["G05"]["model_excess_phase_m"], ol.model_excess_phase_m)
     assert products["G05"]["cn0_dbhz"][0] == 45.0
     assert prov["models"] == "synthetic"
+
+    # A file written before D-105 has no phase excess: load falls back to the group excess.
+    import h5py
+
+    with h5py.File(path, "a") as f:
+        del f["G05"]["model_excess_phase_m"]
+    old, _, _ = olio.load(path)
+    np.testing.assert_array_equal(old["G05"]["model_excess_phase_m"], old["G05"]["model_excess_m"])
 
 
 # ---------------------------------------------------------------- chunked file run
@@ -737,3 +849,169 @@ def test_chunked_file_run_equals_in_memory_run(tmp_path):
                                             first_uptime_ms=5.0, last_uptime_ms=last, chunk_ms=70.0)
         assert np.all(np.diff(run.periods) == 1)
         assert run.uptime_ms[-1] + run.duration_ms[-1] > last - 3.0 * sig.primary_period_ms
+
+
+def test_openloop_path_keeps_flights_signals_and_constellations_apart(tmp_path):
+    """Notebook 03 files differ by experiment, collect, signal, satellite and polarization."""
+    from utils.openloop import io as olio
+
+    def p(**kw):
+        args = {"experiment_name": "EXP", "collect_label": "nadir",
+                "signal_type_ids": ["GPS_L1CA", "GPS_L5"], "sat_id": "G05", "polarization": "LHCP"}
+        args.update(kw)
+        return olio.openloop_path(tmp_path, **args)
+
+    base = p()
+    assert base == tmp_path / "openloop" / "EXP" / "nadir_GPS_L1CA+GPS_L5_G05_LHCP.h5"
+    others = [p(experiment_name="EXP2"), p(collect_label="nadir2"), p(signal_type_ids=["GPS_L1C"]),
+              p(sat_id="C05", signal_type_ids=["BDS_B2A"]), p(sat_id="E05", signal_type_ids=["GAL_E5A"]),
+              p(polarization="RHCP")]
+    assert len({base, *others}) == 1 + len(others)
+
+
+def test_openloop_path_needs_a_signal(tmp_path):
+    """An empty signal list is a bug in the caller, not a file name."""
+    from utils.openloop import io as olio
+
+    with pytest.raises(ValueError, match="at least one signal"):
+        olio.openloop_path(tmp_path, experiment_name="E", collect_label="c", signal_type_ids=[],
+                           sat_id="G01", polarization="LHCP")
+
+
+def test_open_loop_workers_give_the_same_waveforms():
+    """openloop.workers correlates blocks in threads; the waveforms must not change."""
+    sig = GpsL1CA(5)
+    world = synthetic.SyntheticWorld()
+    _, nad, _, _, m = _setup(sig, world, fs=FS_L1, duration=0.2)
+    kw = dict(samp_rate=FS_L1, start_uptime_ms=0.0, signal=sig, model=m,
+              lags_chips=correlator.lag_grid(-1, 1, 0.25), doppler_offsets_hz=np.array([-25.0, 0.0, 25.0]))
+    one = correlator.run_open_loop(nad, **kw)
+    four = correlator.run_open_loop(nad, workers=4, **kw)
+    np.testing.assert_array_equal(one.waveforms, four.waveforms)
+    np.testing.assert_array_equal(one.uptime_ms, four.uptime_ms)
+
+
+def test_config_rejects_zero_workers():
+    cfg = config.load_config()
+    cfg["openloop"]["workers"] = 0
+    assert any("openloop.workers" in p for p in config.validate(cfg))
+
+
+def test_scanf_coherence_gate_stops_a_bad_start_from_setting_the_rate():
+    """
+    D-112 (E05, 2026-11-16): an incoherent start set a wrong rate, and the filter, fed
+    mostly epochs below the C/N0 gate, coasted on it.  With `usable` false there, the
+    filter starts at the first good epoch and a stationary phase stays flat.
+    """
+    k, t_coh = 1000, 20.0
+    t = np.arange(k) * t_coh
+    rng = np.random.default_rng(3)
+    w = np.full(k, 0.4) + rng.normal(0, 0.05, k)          # stationary reflection phase
+    w[:50] = 2 * np.pi * 4.6 * t[:50] * 1e-3              # a 4.6 Hz start that is not the reflection
+    w = np.angle(np.exp(1j * w))
+    cn0 = np.where(rng.random(k) < 0.25, 30.0, 20.0)      # a quarter of the epochs pass 25 dB-Hz
+    cn0[:50] = 30.0
+    s = phase.PhaseSeries(t, np.exp(1j * w), w, cn0, np.zeros(k), C / 1176.45e6, t_coh)
+    bad = phase.scanf([s], min_cn0_dbhz=25.0)
+    usable = np.ones(k, bool)
+    usable[:50] = False
+    good = phase.scanf([s], min_cn0_dbhz=25.0, usable=usable)
+    assert abs(bad.residual_m[-1] - bad.residual_m[60]) > 1.0          # the fault is reproduced
+    assert abs(good.residual_m[-1] - good.residual_m[60]) < 0.02
+    assert good.slip_events.sum() == 0
+
+
+def test_doppler_bins_follow_a_sinc_over_the_coherent_sum():
+    """
+    D-112: a Doppler bin df must carry phase df * t from block to block.  With 20 ms
+    coherent sums the power is sinc^2(df * 20 ms): 0.41 at 25 Hz, a null at 50 Hz.
+    Before the fix every bin gave the same power (the offset acted only inside 1 ms).
+    """
+    sig = GpsL1CA(5)
+    world = synthetic.SyntheticWorld()
+    _, nad, _, ref, m = _setup(sig, world, fs=FS_L1, duration=0.4)
+    offsets = np.array([-50.0, -25.0, 0.0, 25.0, 50.0])
+    ol = correlator.run_open_loop(nad, samp_rate=FS_L1, start_uptime_ms=0.0, signal=sig, model=m,
+                                  lags_chips=correlator.lag_grid(-0.5, 0.5, 0.5), doppler_offsets_hz=offsets)
+    j0 = int(np.argmin(np.abs(ol.lags_chips)))
+    z = phase.wipe(ol, sig, ref, 0)[:, :, j0]                  # (K, M)
+    p = np.mean(np.abs(acquisition.coherent_sum(z, 20)) ** 2, axis=0)
+    p = p / p[2]
+    assert p[1] == pytest.approx(0.405, abs=0.08) and p[3] == pytest.approx(0.405, abs=0.08)
+    assert p[0] < 0.08 and p[4] < 0.08
+
+
+# --------------------------------------------------------------------------
+# Gap bridge (D-116)
+# --------------------------------------------------------------------------
+
+def _gap_case(slip_cycles: int, gap=(97.0, 101.7), seed=4):
+    """
+    A turn like E05 in collect 172251: the residual rate changes from -0.06 to +0.02 m/s
+    near 100 s, a quarter of the epochs pass the gate, and the gate drops every epoch in
+    `gap`. `slip_cycles` whole cycles are added after the gap, as SCANF does when it
+    coasts on the old rate.
+    """
+    rng = np.random.default_rng(seed)
+    lam = C / 1176.45e6
+    t = np.arange(85.0, 115.0, 0.02)
+    rate = -0.06 + 0.08 / (1 + np.exp(-(t - 100.0) / 0.7))     # m/s: the turn changes the rate
+    truth = np.cumsum(rate) * 0.02                              # residual path (m), smooth
+    good = rng.random(len(t)) < 0.25
+    good &= ~((t > gap[0]) & (t < gap[1]))
+    r = truth + rng.normal(0, 0.005, len(t))
+    b = np.argmax(good & (t >= gap[1]))
+    r[b:] += slip_cycles * lam
+    return t, r, good, lam, truth
+
+
+def test_gap_bridge_removes_a_one_cycle_step_after_a_turn():
+    t, r, good, lam, truth = _gap_case(slip_cycles=1)
+    fixed, steps = phase.bridge_gaps(t, r, good, lam)
+    repaired = [s for s in steps if s.cycles]
+    assert len(repaired) == 1
+    assert repaired[0].cycles == 1
+    assert repaired[0].start_s == pytest.approx(97.0, abs=0.2)
+    err = (fixed - truth)[good]
+    assert np.max(np.abs(err)) < 0.03                          # no cycle left anywhere
+
+
+def test_gap_bridge_leaves_a_clean_residual_unchanged():
+    t, r, good, lam, _ = _gap_case(slip_cycles=0)
+    fixed, steps = phase.bridge_gaps(t, r, good, lam)
+    assert all(s.cycles == 0 for s in steps)
+    np.testing.assert_array_equal(fixed, r)
+
+
+def test_gap_bridge_skips_a_gap_with_too_few_points():
+    """With fewer than min_points good epochs on a side, the gap is reported and not changed."""
+    t, r, good, lam, _ = _gap_case(slip_cycles=1)
+    fixed, steps = phase.bridge_gaps(t, r, good, lam, min_points=10_000)
+    assert steps and all(s.cycles == 0 and np.isnan(s.fit_rms_m) for s in steps)
+    np.testing.assert_array_equal(fixed, r)
+
+
+def test_bridge_scanf_moves_the_excess_path_with_the_residual():
+    t, r, good, lam, _ = _gap_case(slip_cycles=-1)
+    k = len(t)
+    model = np.linspace(10.0, 12.0, k)
+    res = phase.ScanfResult(t * 1e3, r, np.zeros(k), np.zeros((k, 1)), r[:, None], np.zeros(1),
+                            np.zeros((k, 1)), np.zeros((k, 1), bool), model + r)
+    fixed, steps = phase.bridge_scanf(res, good, lam)
+    assert [s.cycles for s in steps if s.cycles] == [-1]
+    np.testing.assert_allclose(fixed.excess_path_m - fixed.residual_m, model)
+    np.testing.assert_array_equal(res.residual_m, r)              # the input is not changed
+
+
+def test_config_checks_the_gap_bridge():
+    cfg = config.load_config()
+    assert isinstance(cfg["phase"]["gap_bridge"]["enabled"], bool)
+    cfg["phase"]["gap_bridge"]["enabled"] = "yes"
+    cfg["phase"]["gap_bridge"]["poly_degree"] = 1.5
+    cfg["phase"]["gap_bridge"]["window_s"] = 0
+    del cfg["phase"]["gap_bridge"]["min_points"]
+    problems = config.validate(cfg)
+    assert any("phase.gap_bridge.enabled" in p for p in problems)
+    assert any("phase.gap_bridge.poly_degree must be a whole number" in p for p in problems)
+    assert any("phase.gap_bridge.window_s must be > 0" in p for p in problems)
+    assert any("missing: phase.gap_bridge.min_points" in p for p in problems)

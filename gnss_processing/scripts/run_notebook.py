@@ -48,7 +48,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -75,21 +77,59 @@ PLATFORM_DEFAULTS = {
 }
 
 
+# Per-computer override of the two defaults above (D-117).  Set them in `.env`
+# (or in the shell).  A standalone clone of gnss_processing, for example on a lab
+# computer, has no gps-tracking-example folder beside it; `scripts/setup_linux.sh`
+# writes these two keys there.
+PYTHON_ENV_KEY = "GNSS_NOTEBOOK_PYTHON"
+KERNEL_ENV_KEY = "GNSS_NOTEBOOK_KERNEL"
+
+
+def _load_dotenv() -> None:
+    """
+    Copy the two interpreter keys from `.env` into the environment, without
+    overriding values set in the shell.
+
+    Why only these two: a key copied into the environment reaches the kernel as
+    a shell value, and a shell value wins over the per-platform keys of `.env`
+    (`COLLECTS_PATH_WINDOWS` and so on, see `utils/environment_variables.py`).
+    Copying all of `.env` sent the Linux `COLLECTS_PATH` to a Windows kernel.
+
+    Why it is optional: this script can run with an interpreter that does not have
+    python-dotenv.  Then only the shell values apply.
+    """
+    try:
+        import dotenv
+    except ImportError:
+        return
+    values = dotenv.dotenv_values(REPO_ROOT / ".env")
+    for key in (PYTHON_ENV_KEY, KERNEL_ENV_KEY):
+        if values.get(key) and key not in os.environ:
+            os.environ[key] = values[key]
+
+
 def platform_defaults(platform: str | None = None) -> tuple[str, str]:
     """
     Return `(python path, kernel name)` for the OS that is running.
 
     Why: the two boots of this machine have different virtual environments and
     kernel names.  Choosing here means nobody edits the command per OS.  An OS
-    that has no entry is a clear error, not a silent guess.
+    that has no entry is a clear error, not a silent guess.  The environment keys
+    `GNSS_NOTEBOOK_PYTHON` and `GNSS_NOTEBOOK_KERNEL` win over the table.
     """
+    _load_dotenv()
+    env_python, env_kernel = os.environ.get(PYTHON_ENV_KEY), os.environ.get(KERNEL_ENV_KEY)
+    if env_python and env_kernel:
+        python = Path(env_python).expanduser()
+        return str(python if python.is_absolute() else REPO_ROOT / python), env_kernel
     platform = sys.platform if platform is None else platform
     for prefix, entry in PLATFORM_DEFAULTS.items():
         if platform.startswith(prefix):
             python = REPO_ROOT.parent / "gps-tracking-example" / entry["python"]
             return str(python), entry["kernel"]
     raise SystemExit(
-        f"No default interpreter for platform {platform!r}. Pass --python and --kernel."
+        f"No default interpreter for platform {platform!r}. Pass --python and --kernel, "
+        f"or set {PYTHON_ENV_KEY} and {KERNEL_ENV_KEY} in .env."
     )
 
 
@@ -222,8 +262,14 @@ def main() -> int:
     # wrong overrides).
     patched_path = RUNS_DIR / f"{out_path.stem}.patched.ipynb"
     patched_path.write_text(json.dumps(nb, indent=1), encoding="utf-8")
+    # nbconvert does not make the folder of --output.  A batch gives a new folder.
+    out_path.parent.mkdir(parents=True, exist_ok=True)
 
     python = args.python
+    if not Path(python).is_file() and shutil.which(python) is None:
+        # Fail here with the fix, not later inside nbconvert with "file not found".
+        parser.error(f"interpreter not found: {python}. Pass --python, or set {PYTHON_ENV_KEY} "
+                     f"and {KERNEL_ENV_KEY} in .env (scripts/setup_linux.sh does this).")
 
     # `-m nbconvert`, not `-m jupyter nbconvert`: the `jupyter` command starts a
     # separate launcher program, which some Windows policies block.

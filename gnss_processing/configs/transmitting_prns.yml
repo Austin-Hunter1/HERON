@@ -37,6 +37,8 @@ signals:
   BDS_B1C: {source: rinex4, system: C, message: CNV1}
   BDS_B2A: {source: rinex4, system: C, message: CNV2}
   GAL_E5A: {source: rinex4, system: E, message: FNAV}
+  # Every Galileo satellite that sends I/NAV sends it on E1-B, with E1-C beside it (D-125).
+  GAL_E1: {source: rinex4, system: E, message: INAV}
 
 # Hand-kept PRN lists, with the dates each PRN is valid (valid_to is the first
 # day it is not valid; null: still valid).  Edit these when a satellite is

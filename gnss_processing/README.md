@@ -38,6 +38,10 @@ made for HERON's UAS GNSS-R work that are not upstream:
   receiver autonomous integrity monitoring) that drops the worst satellite of an
   epoch and re-solves; `solve_series` also skips a fix that is nowhere near the
   earth instead of seeding the next epoch with it.
+- `batch/` (new, D-117), `configs/batches/`, `scripts/setup_linux.sh`,
+  `scripts/start_batch.sh` -- a batch runner for long unattended runs of many
+  notebook jobs on a lab computer (state file, resume, time limits, logs). This
+  folder is also its own project on the SeNSe Lab GitLab. See `docs/REMOTE_RUNS.md`.
 - `scripts/run_notebook.py` -- runs notebook 00/01/02 headless with parameter
   overrides (see its docstring).
 - `pipeline_gui/` (new, D-084), `scripts/run_pipeline_gui.bat` -- a desktop window

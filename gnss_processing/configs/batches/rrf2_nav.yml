@@ -1,0 +1,53 @@
+# RRF2, all dates: notebook 02 only, on the tracking files that rrf2_all.yml made
+# (D-128).
+#
+# Why: notebook 02 now saves the fix of every epoch (utils.solution_io), and the
+# batch summary draws these as rover tracks.  The runs of rrf2_all.yml made
+# before this change saved no fixes.  This batch runs notebook 02 again on each
+# block.  It does not track again: notebook 02 reads the tracking file of
+# notebook 01 in <OUTPUTS_PATH>/tracking/.  It also gives the GalE1 blocks that
+# failed on a short channel (D-126) a new notebook 02.
+#
+# Each task still joins its channel block, because notebook 02 finds the collect
+# through the joined folder.  The join takes minutes; the runner deletes it at
+# the end of the task.  A block with no tracking file of a signal (for example
+# L2 on A2, where nothing was tracked) fails at once in notebook 02.
+#
+# Run it when rrf2_all.yml is not running (both join into tmp_join/):
+#   uv run --frozen python -m batch plan configs/batches/rrf2_nav.yml
+#   bash scripts/start_batch.sh configs/batches/rrf2_nav.yml
+# Then make the summary:
+#   uv run --frozen python -m utils.batch_summary --experiments "rrf2_*" --name rrf2_all
+
+batch_name: rrf2_nav
+state_dir: null
+collects_dir: null
+
+defaults:
+  # The same limits as rrf2_all.yml.
+  job_timeout_s: 259200
+  cell_timeout_s: 86400
+  retries: 0
+  min_free_gb: 50
+
+jobs:
+  - name: rrf2_nav_l1
+    kind: segmented
+    source: rrf2
+    dates: null
+    bands: ["L1"]
+    antennas: null
+    notebooks: ["02"]
+    # The signals of the rrf2_l1 job of rrf2_all.yml.
+    signals: ["GpsL1CA", "BdsB1C", "GpsL1C", "GalE1"]
+    args: []
+
+  - name: rrf2_nav_l2
+    kind: segmented
+    source: rrf2
+    dates: null
+    bands: ["L2"]
+    antennas: null
+    notebooks: ["02"]
+    signals: null
+    args: []

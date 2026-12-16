@@ -1,0 +1,43 @@
+# Settings of the raw power timeline (D-129).
+#
+# `python -m utils.power_timeline` reads this file.  It reads the raw segment
+# files of a source in configs/segment_sources.yml (read only) for a UTC time
+# window, and for each 1 ms index record it finds the mean power, the peak
+# power, the samples far above the mean (pulses) and the samples at the ADC
+# limit.  Why: an emitter that switches on or off (for example the weather
+# radar of the aircraft, 2026-11-19) can change these numbers when the C/N0 of
+# the satellites does not show it.
+
+# Width of one point on the timeline [s].  Each point holds the records whose
+# computer (UTC) time is in it.
+bin_s: 0.1
+
+# A sample is a pulse sample when its power is above the mean power of its
+# record by a factor that Gaussian noise passes with this probability
+# (factor = -ln(p) for the power of complex Gaussian noise).
+# 1e-6 gives a factor of 13.8 (11.4 dB): about 5 samples per second at 5 MS/s.
+pulse_probability: 1.0e-6
+
+# Pulse samples that are nearer to each other than this [s] are one pulse.
+# Radar pulses are 0.1 to 20 us long; this joins the samples of one pulse.
+pulse_merge_s: 5.0e-5
+
+# Save the times of at most this many pulses for each channel (for the
+# histogram of the time between pulses).  Limits the size of the output.
+max_pulses_saved: 2000000
+
+# A sample part (I or Q) with an absolute value of this or more is at the ADC
+# limit (sc8: -128..127).
+rail_abs: 127
+
+# Records read in one step.  Larger is faster; it needs
+# records x samples per record x 8 bytes of memory.
+chunk_records: 2000
+
+# The histogram of the time between pulses: largest time [ms] and bin [ms].
+interval_max_ms: 20.0
+interval_bin_ms: 0.02
+
+# Output folder under OUTPUTS_PATH: <OUTPUTS_PATH>/<out_subdir>/<name>_<UTC>/.
+# It is under reports/, so utils.server_sync copies it to the PC.
+out_subdir: reports/power_timeline

@@ -1,0 +1,17 @@
+# Settings of the raw power timeline at 1 ms points (D-129).
+#
+# The same as power_timeline.yml, but each point is one 1 ms index record, not
+# 0.1 s.  Why: to see the length and the shape of a single burst of the
+# repeating 3.157 s pattern of 2026-11-19.  Use it only on short windows (a few
+# minutes): each channel gets 1000 points for each second.
+#   python -m utils.power_timeline --config configs/power_timeline_1ms.yml ...
+
+bin_s: 0.001
+pulse_probability: 1.0e-6
+pulse_merge_s: 5.0e-5
+max_pulses_saved: 2000000
+rail_abs: 127
+chunk_records: 2000
+interval_max_ms: 20.0
+interval_bin_ms: 0.02
+out_subdir: reports/power_timeline

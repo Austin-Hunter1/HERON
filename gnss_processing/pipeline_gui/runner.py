@@ -8,9 +8,11 @@ module does not repeat that logic.  This module adds four things:
 1. It points the kernel at the chosen collects folder.  It sets `COLLECTS_PATH`
    in the child environment; a value set in the shell wins over `.env` (see
    `utils/environment_variables.py`).
-2. It copies the figures of each step into the report folder.  All three
-   notebooks write to the same `Figures/<collect_id>/` folder with fixed names,
-   so the next signal would overwrite them.
+2. It copies the figures of each step into the report folder.  The notebooks
+   save figures with fixed names: notebook 00 in `Figures/<collect_id>/`, and
+   notebooks 01 and 02 in `Figures/<collect_id>/<signal_type_id>/`
+   (`tracking_io.figures_dir`).  A later run of the same signal overwrites them,
+   so the report keeps its own copy.
 3. It reads the executed notebook for errors and for text the report copies.
 4. It can stop a running step, with all of its child processes.
 """
@@ -60,7 +62,8 @@ class RunContext:
 
     collects_dir: Path
     figures_dir: Path
-    """`<collects_dir>/<experiment>/Figures/<collect_id>`: where the notebooks save figures."""
+    """`<collects_dir>/<experiment>/Figures/<collect_id>`: the notebooks save figures here
+    and in its signal subfolders."""
     report_dir: Path
     timeout_s: int
     excerpt_headings: dict[str, list[str]]
@@ -70,8 +73,13 @@ class RunContext:
 
 
 def notebook_figures_dir(collects_dir: Path, experiment_name: str, collect_id: str) -> Path:
-    """The folder that notebooks 00, 01 and 02 all set as `FIGURES_DIR`."""
-    return Path(collects_dir) / experiment_name / "Figures" / collect_id
+    """
+    The figure folder of one collect: notebook 00's `FIGURES_DIR`, and the parent
+    of the signal folders that notebooks 01 and 02 use (`tracking_io.figures_dir`).
+    """
+    from utils.tracking_io import figures_dir
+
+    return figures_dir(collects_dir, experiment_name, collect_id)
 
 
 def strip_ansi(text: str) -> str:
@@ -83,12 +91,18 @@ def strip_ansi(text: str) -> str:
 
 
 def snapshot_figures(folder: Path) -> dict[str, tuple[int, int]]:
-    """Name -> (modification time, size) of every figure file in `folder`."""
+    """
+    Relative path -> (modification time, size) of every figure file in `folder`
+    and its subfolders.
+
+    Why the subfolders: notebooks 01 and 02 save into one folder for each signal
+    under the collect folder (`tracking_io.figures_dir`).
+    """
     if not folder.is_dir():
         return {}
     return {
-        p.name: (p.stat().st_mtime_ns, p.stat().st_size)
-        for p in folder.iterdir()
+        p.relative_to(folder).as_posix(): (p.stat().st_mtime_ns, p.stat().st_size)
+        for p in folder.rglob("*")
         if p.is_file() and p.suffix.lower() in FIGURE_SUFFIXES
     }
 

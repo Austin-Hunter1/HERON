@@ -324,12 +324,21 @@ def read_subframe(soft_symbols: np.ndarray, information_bits: int) -> SubframeRe
     100 symbols/s the symbol Es/N0 is C/N0 - 20 dB, so this is rarely a problem
     above about 30 dB-Hz.
 
-    Returns None when neither polarity passes.
+    Why a constant block is refused: the CRC-24Q starts from 0, so a block of all
+    zeros passes it, and so does a block of all ones in the flipped polarity.  A
+    symbol stream with no sign change gives such a block.  On RRF2 (2026-11-18) the
+    GpsL1C data symbols of G28 kept one sign for 285 s; every "frame" read as
+    week 0, TOI 0 and an all-zero ephemeris, and notebook 02 asked CDDIS for 1980
+    (D-079; the user decided on 2026-12-02 to refuse such a block).
+
+    Returns None when neither polarity passes, or when the block is constant.
     """
     symbols = np.asarray(soft_symbols, dtype=float)[:information_bits]
     if len(symbols) != information_bits:
         raise ValueError(f"need {information_bits} symbols, got {len(symbols)}")
     bits = prim.hard_decision(symbols)
+    if bits.min() == bits.max():
+        return None
     if prim.crc24q_check(bits):
         return SubframeRead(bits=bits, crc_ok=True, inverted=False)
     flipped = 1 - bits
